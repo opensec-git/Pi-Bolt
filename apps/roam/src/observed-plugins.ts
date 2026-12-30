@@ -18,10 +18,12 @@
 // Chord's `state` (started by the first follower, stopped at the close); a file Chord names already is not published
 // again when its bytes change once more, so a code edit after an edit that changed no code shows at the next apply:
 // the apply path compares afresh once per apply (`changedBaseNow`, its record's `restartNeeded`), and the marks take
-// that comparison. Marks that equal those shown are not published again.
+// that comparison. Their `restart` (installs only a restart loads: `restartOnly`) is judged on the installed discovery,
+// again after each call that installed another. Marks that equal those shown are not published again.
 
 import type { Context } from "@earendil-works/chord/context";
 import type {
+	AcceptInstall,
 	AppliedChanges,
 	BaseInputs,
 	Built,
@@ -57,6 +59,7 @@ import {
 	type Watchable,
 } from "@earendil-works/pi-roam/v1";
 import type { DiscoveryRows } from "@earendil-works/pi-roam/v1/server";
+import { restartOnly } from "./accepted-installs.ts";
 import { type AppliedIdentity, AppliedPlugins, type NameOf } from "./applied-plugins.ts";
 import { BaseCodeChanges } from "./base-code-changes.ts";
 import { FollowedValue } from "./followed-value.ts";
@@ -104,9 +107,7 @@ export class ObservedPlugins implements Plugins {
 	/** Which of the base files Chord names changed their code. */
 	readonly #code: BaseCodeChanges;
 	/** The marks, once the first follower started their watch. */
-	#marks:
-		| Promise<{ readonly value: FollowedValue<PluginMarks>; readonly watch: WatchHandle<PluginMarks> }>
-		| undefined;
+	#marks: Promise<{ readonly value: FollowedValue<PluginMarks>; readonly watch: WatchHandle<ChordMarks> }> | undefined;
 	/** The last base list compared for the marks: Chord's array, the records it was compared with, the files kept. */
 	#marksBase: { readonly named: readonly string[]; readonly records: number; readonly changed: string[] } = {
 		named: [],
@@ -115,6 +116,8 @@ export class ObservedPlugins implements Plugins {
 	};
 	/** The marks' last comparison started: only its outcome is set. */
 	#marksSeq = 0;
+	/** The plugins whose install only a restart loads, judged on the last discovery the marks saw. */
+	#restart: RestartVerdict;
 	/** The base files' last comparison started: only its outcome is kept as the marks'. */
 	#compareSeq = 0;
 
@@ -128,6 +131,7 @@ export class ObservedPlugins implements Plugins {
 		this.#judgements = judgements;
 		this.#code = code;
 		this.#snapshot = { discovery: inner.discovery, verdicts: [], rows: [], locations: new Map() };
+		this.#restart = { discovery: inner.discovery, names: restartOnly(inner.discovery) };
 		this.discoveryRows = new FollowedValue(rowsOf(this.#snapshot));
 	}
 
@@ -155,7 +159,11 @@ export class ObservedPlugins implements Plugins {
 		this.#rows = { snapshot: this.#snapshot, applied, rows };
 		return rows;
 	}
-	/** The marks as `ControlPlugins` follows them: Chord's, their `base` the files whose code changed. */
+	/**
+	 * The marks as `ControlPlugins` follows them: Chord's, their `base` the files whose code changed, their `restart` the
+	 * plugins marked for install whose install only a restart loads, judged on the installed discovery (given on again
+	 * when another is installed): never kept past the mark or the package it was judged on.
+	 */
 	readonly marks: FollowAttach<PluginMarks> = async (observer, context) => {
 		this.#marks ??= this.#followMarks();
 		return (await this.#marks).value.attach(observer, context);
@@ -165,7 +173,7 @@ export class ObservedPlugins implements Plugins {
 	async #followMarks() {
 		// Chord's marks are `PluginMarks`' JSON (its plugin names the discovery's, entering Pi Roam here): its readonly
 		// arrays are values never changed once given. Stopped at the close.
-		const watch = await (this.#inner.state as Watchable<PluginMarks>).watch(BACKGROUND_CONTEXT);
+		const watch = await (this.#inner.state as Watchable<ChordMarks>).watch(BACKGROUND_CONTEXT);
 		const value = new FollowedValue(await this.#withCodeChanges(watch.value));
 		watch.start(async (call) => {
 			// Chord's marks are computed in its process: they never fail; a failed call keeps the last value.
@@ -178,20 +186,31 @@ export class ObservedPlugins implements Plugins {
 	 * Sets `value` to Chord's `marks` with their base files compared. Chord's next value and a record's end each compare
 	 * on their own: one started later always wins, so a slower earlier one never sets a stale list.
 	 */
-	async #setMarks(value: FollowedValue<PluginMarks>, marks: PluginMarks): Promise<void> {
+	async #setMarks(value: FollowedValue<PluginMarks>, marks: ChordMarks): Promise<void> {
 		const seq = ++this.#marksSeq;
 		const shown = await this.#withCodeChanges(marks);
 		if (seq === this.#marksSeq && !sameMarks(value.value, shown)) value.set(shown);
 	}
 
-	/** `marks` with their base files those whose code changed, compared again when the list or the records changed. */
-	async #withCodeChanges(marks: PluginMarks): Promise<PluginMarks> {
+	/**
+	 * `marks` with their base files those whose code changed, compared again when the list or the records changed, and
+	 * `restart` those marked for install whose install only a restart loads by the installed discovery.
+	 */
+	async #withCodeChanges(marks: ChordMarks): Promise<PluginMarks> {
 		const last = this.#marksBase;
 		const changed =
 			marks.base !== last.named || this.#code.records !== last.records
 				? await this.#compare(marks.base)
 				: last.changed;
-		return { ...marks, base: changed };
+		const { names } = this.#restartNow();
+		return { ...marks, restart: marks.install.filter((name) => names.has(name)), base: changed };
+	}
+
+	/** `#restart`, judged again when Chord installed another discovery. */
+	#restartNow(): RestartVerdict {
+		const discovery = this.#inner.discovery;
+		if (this.#restart.discovery !== discovery) this.#restart = { discovery, names: restartOnly(discovery) };
+		return this.#restart;
 	}
 
 	/**
@@ -346,6 +365,10 @@ export class ObservedPlugins implements Plugins {
 		return this.#seenAfter(this.#inner.installDependencies(name, context));
 	}
 
+	acceptInstall(accept: AcceptInstall, context: Context): Promise<void> {
+		return this.#seenAfter(this.#inner.acceptInstall(accept, context));
+	}
+
 	/**
 	 * Chord's record of a base; its code is hashed beside it, never waited for: once it is, the marks compare again (its
 	 * files count as changed meanwhile).
@@ -382,12 +405,17 @@ export class ObservedPlugins implements Plugins {
 		this.#inner.close();
 	}
 
-	/** `call`'s outcome, once the discovery it may have made is taken (also when it rejected: a discovery may stand). */
+	/**
+	 * `call`'s outcome, once the discovery it may have made is taken (also when it rejected: a discovery may stand): its
+	 * rows, and the marks' `restart` judged on it.
+	 */
 	async #seenAfter<T>(call: Promise<T>): Promise<T> {
 		try {
 			return await call;
 		} finally {
 			this.#sync();
+			if (this.#inner.discovery !== this.#restart.discovery)
+				void this.#marks?.then(({ value, watch }) => this.#setMarks(value, watch.value));
 		}
 	}
 
@@ -461,19 +489,14 @@ function samePlugin(a: PluginRow, b: PluginRow): boolean {
 		a.rootRequired === b.rootRequired &&
 		a.dir === b.dir &&
 		a.origin === b.origin &&
-		sameStrings(a.facets, b.facets) &&
-		sameStrings(a.warnings, b.warnings) &&
+		sameNames(a.facets, b.facets) &&
+		sameNames(a.warnings, b.warnings) &&
 		a.docs.readme === b.docs.readme &&
 		a.docs.changelog === b.docs.changelog &&
 		sameManifest(a.manifest, b.manifest) &&
 		sameVerdict(a.verdict, b.verdict) &&
 		sameSwitch(a.switch, b.switch)
 	);
-}
-
-/** Whether two lists of texts are the same, in order. */
-function sameStrings(a: readonly string[], b: readonly string[]): boolean {
-	return a.length === b.length && a.every((text, at) => text === b[at]);
 }
 
 /** Whether two manifests are the same, field by field. */
@@ -486,16 +509,26 @@ function sameManifest(a: PluginManifest | null, b: PluginManifest | null): boole
 		a.description === b.description &&
 		a.icon === b.icon &&
 		a.default === b.default &&
-		sameStrings(a.requires, b.requires)
+		sameNames(a.requires, b.requires)
 	);
 }
 
 /** Whether two marks are the same, field by field. */
 function sameMarks(a: PluginMarks, b: PluginMarks): boolean {
 	return (
-		a.set === b.set && sameNames(a.dirty, b.dirty) && sameNames(a.install, b.install) && sameNames(a.base, b.base)
+		a.set === b.set &&
+		sameNames(a.dirty, b.dirty) &&
+		sameNames(a.install, b.install) &&
+		sameNames(a.restart, b.restart) &&
+		sameNames(a.base, b.base)
 	);
 }
+
+/** Chord's marks, as `PluginMarks`' JSON has them: all but Pi Roam's `restart`. */
+type ChordMarks = Omit<PluginMarks, "restart">;
+
+/** The plugins whose install only a restart loads (`restartOnly`), by Chord name, and the discovery judged. */
+type RestartVerdict = { readonly discovery: PluginsDiscovery; readonly names: ReadonlySet<string> };
 
 /** Whether two lists of names are the same, in the same order. */
 function sameNames(a: readonly string[], b: readonly string[]): boolean {

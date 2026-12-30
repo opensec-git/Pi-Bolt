@@ -565,7 +565,7 @@ export class World {
 			{
 				c,
 				seesLine: (state, line) => this.#seesLine(state, line),
-				ownerSeesThing: (state, row, workspace) => this.#ownerSeesThing(state, row, workspace),
+				seesThing: (state, row, workspace) => this.#seesThing(state, row, workspace),
 				summaries,
 				clock,
 				// Only a registered leaf kind is a leaf: a workspace of a kind no plugin registers shows what is in it.
@@ -575,7 +575,7 @@ export class World {
 				selects: (rows, kind) => selectsKind(rows, kind, this.#kinds(), this.#catalogNow()),
 				marks,
 				isOwner: (person) => this.c.persons.get({ person })?.owner === 1,
-				holdPaths: (viewer) => this.#paths.hold(viewer),
+				holdPaths: (viewer, told) => this.#paths.hold(viewer, told),
 				partiesOf: (person) => [partyKey({ kind: "person", person }), ...personOf(this.c, person).groups],
 				viewerHeld: (viewer) => {
 					if (viewer.kind !== "server") this.#hold(viewerMemoKey(viewer));
@@ -2729,22 +2729,23 @@ export class World {
 	}
 
 	/**
-	 * Whether owner `state` sees thing `row` at its place `workspace` (a view's admission of a thing: a Selection of
-	 * thing kinds is an owner's only): the line is seen, and the owner's Admin (their row at Pi passes everything) gives a
-	 * tick of the kind for people; the server sees every thing at a line it sees.
+	 * Whether viewer `state` sees thing `row` at its place `workspace` (a view's admission of a thing): the server every
+	 * thing at a line it sees; an owner one whose kind gives people a tick (their Admin at Pi passes everything: no row
+	 * on the thing is read); anyone else one their role on it gives a tick of (`AccessRules.letInAtPlace`, what
+	 * `ThingPlace` answers by: also a row on the thing alone, in a place they aren't present in). Nobody one device
+	 * policy holds back (but the server where the block doesn't bind it; a view selects registered kinds alone, `#kindsOf`).
+	 * Cost: as `#seesLine`'s, and for a person one index read of the thing's own role rows.
 	 */
-	#ownerSeesThing(state: ViewerState, row: ThingLine, workspace: WorkspaceId): boolean {
-		if (!state.owner) return false;
+	#seesThing(state: ViewerState, row: ThingLine, workspace: WorkspaceId): boolean {
+		const { viewer } = state;
+		const block = this.rules.blocked(row);
+		if (block !== undefined && (viewer.kind !== "server" || bindsServer(block))) return false;
+		// A role on a thing reads its place's walk, live lines only: the line itself is looked up for those with every role.
+		if (viewer.kind !== "server" && !state.owner)
+			return this.rules.letInAtPlace(this.#viewerWho(state, viewer), workspace, row.thing, row.kind);
 		const line = this.c.workspaces.get({ workspace });
 		if (line === undefined || !this.#seesLine(state, line)) return false;
-		// A thing device policy holds back is in no owner's view (but one whose kind isn't registered, listed as
-		// unavailable); the server's only where the block binds it.
-		const block = this.rules.blocked(row);
-		if (block !== undefined && block.reason !== "unregistered") {
-			if (state.viewer.kind !== "server" || bindsServer(block)) return false;
-		}
-		if (state.viewer.kind === "server") return true;
-		return this.#kinds().tableOf(row.kind).rungs.people[admin].size > 0;
+		return viewer.kind === "server" || this.#kinds().tableOf(row.kind).rungs.people[admin].size > 0;
 	}
 
 	/** The workspace kinds and thing kinds `rows` selects now: those named, an interface's, or every registered one. */

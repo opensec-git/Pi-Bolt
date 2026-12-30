@@ -18,13 +18,14 @@ export const messages = thingsPlugin.messages({
 		noView: "Nothing here shows this yet.",
 		// A screen names a Selection no plugin registers now (its plugin uninstalled, or not yet loaded).
 		selectionUnknown: "This list isn't available.",
-		selectionOwners: "Only an owner may see this list.",
 		// A `TargetNames` chunk past its bound: the page's hook never sends one.
 		targetNamesTooMany: "Too many names asked at once.",
 		catchingUp: "This was just updated. Try again in a moment.",
 		// A restore under way (`restores.ts`): the Pi takes no change until it is done.
 		restoreInProgress: "A restore is in progress: Pi takes no changes until it is done.",
 		restoreUnderway: "A restore is already under way.",
+		// A session opened after Pi's code changed under the running server (`worker-contracts.ts`).
+		restartToContinue: "Pi was updated while it was running. Restart Pi to use this session.",
 		// A failure with no words of its own that can't be made text either (`useErrorText`): a call still says it failed.
 		unknownError: "Something went wrong.",
 		// A thing an agent's tool can't open by id: gone, of another kind, or no role where it is (one text for all).

@@ -15,14 +15,15 @@ source; with no Pi running the command makes it and says to `pi-roam plugin inst
 
 ```text
 reading-list/
-  package.json      type module; @earendil-works/pi-roam as peer (^ the running version) and dev dependency; the scripts
+  package.json      description, keyword pi-roam-plugin, MIT; type module; @earendil-works/pi-roam as peer (^ the
+                    running version) and dev dependency; the scripts
   plugin.json       name, version 0.1.0, title, description: the manifest (pi:plugins §1 "The manifest")
   plugin.ts         export const readingListPlugin = plugin("acme.reading-list"): the maker of every name
   messages.ts       the texts people read, in English and German
   contract.ts       the starter kind: a counter (acme.reading-list.counter), its method and two ticks
   server.ts         the counter's server: a value per counter, no store
   web.tsx           its view: the count and a +1
-  test/server.test.ts  test/counter-view.test.tsx    a server test (kindServer) and a page test (stand-ins)
+  test/server.test.ts  test/counter-view.test.tsx    a server test (kindServer) and a component test (a real page)
   README.md  CHANGELOG.md  tsconfig.json  biome.json  .gitignore
 ```
 
@@ -45,7 +46,7 @@ npm install --ignore-scripts
 npm run format        # Biome writes Pi Roam's formatting (a long name reflows plugin.ts)
 npm run check         # tsc, Biome, pi-roam plugin check
 npm test              # the server tests: node --import @earendil-works/pi-roam/v1/testing/register --test "test/*.test.ts"
-npm run test:page     # the page tests (*.test.tsx) on page stand-ins
+npm run test:page     # the component tests (*.test.tsx), in a page of Chrome or Chromium (CHROMIUM_BIN names one it doesn't find)
 ```
 
 `tsconfig.json` extends `@earendil-works/pi-roam/tsconfig.plugin.json` and `biome.json` `@earendil-works/pi-roam/biome.plugin.json`:
@@ -60,7 +61,12 @@ breaks the rules of steps 1 and 8, each finding with its fix.
 
 Edit, then apply: `pi__control__plugins__apply({})`, or **Apply** on the Plugins page. A folder source is watched; an
 edit is pending until applied. Its dependencies are yours to install: Pi Roam never runs npm in your folder. After a
-change to `package.json` the row says to run `npm install` there, then restart the Pi. Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
+change to `package.json` the row says to run `npm install` there, then Apply: Apply takes your install as done once
+npm's lockfiles show it (an Apply before the install leaves it asked for, and says so) and builds the plugin with
+`node_modules` as it is (a package you didn't install fails the build, naming it); no restart. Only Apply does this, not
+turning a plugin on or off or Check again. With packages in `chord.external` (a native module) the install needs a
+restart of Pi instead: Node keeps what it loaded, and the row says so. The whole rule: Pi Roam's `docs/base.md`,
+"Plugin sources". Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
 the shape and its rules in `pi:plugins` §1, names in `pi:names`. A whole plugin to compare against: `examples/hello` in
 Pi Roam's folder, the scaffold's output, checked and tested on every change of Pi Roam.
 
@@ -73,12 +79,14 @@ Pi Roam's folder, the scaffold's output, checked and tested on every change of P
 - An agent tool for your kind: recipe "I want an agent tool for my kind"; `pi:harness` (`docs/harness.md`).
 - A view, its address, the phone and the desktop: recipe "I want a view for my kind, and its piece of the address";
   `pi:page` (`docs/page.md`).
-- An app: recipe "I want an app"; `pi:apps` (`docs/apps.md`).
+- An app: recipe "I want an app"; `pi:apps` (`docs/apps.md`). It isn't on Home by itself: recipe "I want my app on Home: a tile".
 - Another look for a part of Pi Roam's pages (the title bar, the coding rail, a session's tabs) or a part of your own in
   them: `pi:ui-extension-points` (`docs/ui-extension-points.md`), every token, registry and hook with its import.
 - A setting on a thing: recipe "I want a setting on a thing"; on a place's Settings face: "I want my plugin's settings on
   a place's Settings face".
 - A workspace kind: recipe "I want a workspace kind".
+- A list of things: of one workspace, recipe "I want a list of things in a view"; of a project with everything below it,
+  "I want every document in a project, with those of its sessions and the projects below it".
 - One thing of your kind in the Pi: recipe "I want one thing of my kind in Pi".
 
 ## 5. Configuration and policy in your plugin
@@ -108,7 +116,7 @@ admin" shows it whole).
 
 What a third party's test may use and which tier proves what: `pi:testing` "What runs where: the tiers"
 (`docs/testing.md`). A kind's server: `kindServer` from `/v1/testing` (the starter's `test/server.test.ts`); its view:
-page stand-ins from `/v1/testing/page` (`test/counter-view.test.tsx`); an agent tool: `testHarness`; end to end:
+a component test, `componentPage` from `/v1/testing/component` (`test/counter-view.test.tsx`); an agent tool: `testHarness`; end to end:
 `testServer`. Chord directly and Pi Roam's shared `test/` helpers are the built-ins' only.
 
 ## 7. Data changes after shipping
@@ -125,6 +133,13 @@ store: `pi:data` (`docs/data.md`) and the recipe "I want to change a kind after 
 - The manifest's `version` equals `package.json`'s; `CHANGELOG.md` gets a `## [<version>]` heading per release (the
   Plugins page shows the newer entries as "What's new").
 - Change the npm `name` (a scope, `@acme/reading-list`) before the first publish: it plays no role in Pi Roam.
+- The metadata people find the plugin by, which `new` fills in and `pi-roam plugin check` warns about: `description`
+  (the manifest's), `keywords` with `pi-roam-plugin` (npm's search finds every Pi Roam plugin by
+  `keywords:pi-roam-plugin`) and a `license` (MIT, yours to change). Add `"repository"` (`"github:acme/reading-list"`)
+  once the repository has a remote: `new` can't know it, and the check never asks for it. Leave out `"private": true`:
+  npm refuses to publish such a package.
+- On GitHub, give the repository the topic `pi-roam-plugin` (`gh repo edit --add-topic pi-roam-plugin`): GitHub's
+  search finds plugins by `topic:pi-roam-plugin`. A topic is the repository's setting, not a file's.
 - Elsewhere: `pi-roam plugin install npm:<name>`, or **Add plugin** on the Plugins page. A pinned source
   (`npm:<name>@1.2.0`, a git tag or commit) pins your package only: its dependencies install by their ranges at each
   install (no lockfile goes with it), so pin those exactly where a newer one must not come in.
@@ -136,10 +151,12 @@ the Pi's own root `~/.config/pi/server/<name>/plugins/` or the family root `~/.c
 machine loads it; the Pi's own copy of a name wins) is loaded by Apply, which delivers every pending edit, not only
 yours.
 
-## 10. Before Pi Roam is on npm, and against a checkout
+## 10. Against a checkout
 
-Until `@earendil-works/pi-roam` is published, `npm install` can't resolve it. Make a local release from a checkout and
-scaffold with it; the release's own command writes its version and tarballs:
+`@earendil-works/pi-roam` is on npm: the scaffold pins the running Pi Roam's version as the dev dependency, and
+`npm install` resolves it from the registry. To test a plugin against a checkout's unreleased changes instead, make a
+local release from the checkout and scaffold with it (or point an existing plugin's `file:` paths at its tarballs);
+the release's own command writes its version and tarballs:
 
 ```sh
 # once, in the checkout: every system's pi-env daemon in packages/env/bin/, from the published pi-env at the version
@@ -152,7 +169,9 @@ npm run release:roam:local -- --out ~/pi-roam-release --skip-test
 ```
 
 `--release <release folder>` writes the release's tarballs as the dev dependency and its workspace packages as `overrides`,
-so the plugin installs, checks and tests as after a publish. Never link `node_modules` to a checkout or extend a
+so the plugin installs, checks and tests as after a publish. Before you share the plugin, go back to the published
+version (`npm install --save-dev --save-exact @earendil-works/pi-roam@<version>`, the `overrides` removed): `file:`
+paths work on your machine only. Never link `node_modules` to a checkout or extend a
 checkout's `tsconfig.json` by an absolute path: that works on one machine only and tests against sources nobody else
 has.
 
@@ -171,6 +190,8 @@ chordDocs, durable, ai }`, each a full path).
 
 ## 12. Pitfalls
 
+- Rows you keep by a session or a person stay for good unless you remove them once that one is gone: `pi:plugins` §7,
+  "Rows of a session or a person go with it".
 - An owner's sign-in link is single use: open a new one for each browser.
 - `pi.` and `earendil.` names are refused outside Pi Roam's shipped plugins: a copied built-in needs a name of your own.
 - A dashed part reads `_` in tool names (step 1).

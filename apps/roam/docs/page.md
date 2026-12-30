@@ -204,8 +204,9 @@ switch (hold.kind) {
 - **`read` names the state members the component shows.** Its hold follows the followed ones (`listOf`,
   `whileFollowed`), so the first answer carries them, and `held.data` has each one's value whenever the hold is ready:
   no loading branch for them. A member `read` names that the reader's grant doesn't give makes the hold `unavailable`;
-  one that failed on its own makes it `failed`. A member only some readers have stays out of `read`: watch it through
-  its tick, `useWatch(held.can.read?.member)`.
+  one that failed on its own makes it `failed`, even a list whose first read failed. The hold keeps following it and
+  shows the list when it recovers. A member only some readers have stays out of `read`: watch it through its tick,
+  `useWatch(held.can.read?.member)`.
 - **Read what this component renders; a hook takes its caller's read list; pass narrow parts down.** `read` is also
   what renders the holder again: every change of a member it names renders it, used or not. A hook that holds for its
   callers takes their `read` (never a list of its own "in case"); a child gets the part it shows (`held.data.info`,
@@ -213,8 +214,8 @@ switch (hold.kind) {
   effect or a handler, in a child given `held` or `held.data`), and at its component's unmount, or when the page
   hides, each member read and never got is reported once (`reportWarning`, `/v1`):
   `pi-roam: <component> reads "<member>" but never uses it: it re-renders on every change to it. Drop it from read.` The
-  component is named by its registration (a kind's view or Settings part) or by the hook's call site: in a page
-  stand-in the component's function and file; in the browser its minified name and its line and column in the
+  component is named by its registration (a kind's view or Settings part) or by the hook's call site: in a component
+  test the component's function and file; in a Pi's page its minified name and its line and column in the
   combined plugins file, which carries no source map (the code around that column names the plugin and the component;
   a base hook called from a plugin names the plugin's caller). Tests fail on it ([testing.md](testing.md)). A member a
   component uses in a branch it
@@ -444,7 +445,7 @@ function Row({ note, write }: { note: Note; write: Write }) {
 At the end of each client reload of plugin scripts (Chord's `reloadState`: the page's client applying a changed script
 set, its revision moving from applying to done; one whose setup fails too, and each of two in a row) the page's entry
 mounts its whole UI anew, at once: the root under the host is keyed by the reloads that ended (`RemountAtApplies`,
-`src/api/v1/web/remount.ts`; page stand-ins mount their content the same way). Nothing moves at a reload's start, nor
+`src/api/v1/web/remount.ts`; a component test's page mounts its content the same way). Nothing moves at a reload's start, nor
 for an apply that leaves the page's scripts as they were (a server-only edit, a failed build). Every component, memo,
 ref, effect and render closure made before the end goes with it, and so does whatever code of a replaced generation they
 kept (another plugin's component in a memoized prop, a first render's callback): the old generation is collected without
@@ -505,7 +506,20 @@ slotOf(host, DocumentEditing, document).set(false); // the same outside React: r
   that stays outside slots (below). A value you copy out once (a snapshot taken as a list opens, the model picker's
   recent providers) is `initial` if taken that early; read it again at the next use rather than keeping the first copy.
   A `set` before then reads back at once and wins over the stored record; it answers `true`, meaning queued, not saved,
-  with no later answer (`false` at once where storage is known absent): a caller that must know waits for `Me`.
+  with no later answer (`false` at once where storage is known absent): a caller that must know waits for the slot's
+  `ready`.
+- Before an effect sets a stored slot, wait for the **slot** to know the person (even `useMe` can answer a tick
+  earlier), or the effect can overwrite the saved value with `initial`; a person's deliberate choice needn't wait.
+
+  ```ts
+  const mode = slotOf(useHost(), ChatModes, part);
+  const ready = useSyncExternalStore(mode.subscribe, mode.ready);
+  useEffect(() => { if (ready) mode.set(before => before ?? suggested); }, [ready, mode, suggested]);
+  ```
+
+  `ready()` is true at once for a plain slot, and for a stored slot once `Me` has answered the slot, even for an
+  agent (no record) or when the value stays `initial`. A read then takes the record into account. If the screen
+  waits for this, show a failed `Me` (`useHeld(Me, {}, ["me"])`) rather than leaving a loading screen up.
 - A stored slot holds JSON (`StoredSlotValue`, and the compiler refuses `stored` for a slot whose whole type isn't
   one): `null` says absence, since a record can't hold `undefined`
   (`pageSlot<number | null>("width", { initial: null, stored: { version: 1, schema: nullable(num()) } })`).
@@ -542,6 +556,8 @@ The rules (whole or paged, no caps, `more`): [plugins.md](plugins.md) §7. On th
 
 - Whole lists (`useThings`, `usePeople`, `useManagedThings`; the kit's `usePicker`) are sorted and filtered
   on the page (`compareNames`, `matchesWords`).
+- A list across everything below a workspace (every document in a project) is a Selection, `useSelection`: recipe "I want
+  every document in a project, with those of its sessions and the projects below it". `useThings` lists one workspace.
 - Paged lists (`useArchived`, `useSelection`, a kind's `listOf`) answer `{ rows, moreAfter }`; More calls `more`.
 - A list hook answers in a hold's words (`WholeHold`, `PagedHold`): `loading`, `unavailable` (`why`, a refusal's words
   where the host gave some), `failed` (`error`, its words in the reader's language) or `ready` with its `rows`;
@@ -831,7 +847,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   its content grows, by the main area's rules above (500 ms of quiet, the person's act or another scroll ends it). So
   draw the same tree at the same entry: a scroller whose ancestors' classes changed (a state class on a wrapper) or that
   sits among a varying number of like siblings is not found and starts at its start. Keep state in data attributes, not
-  classes, on a scroller's ancestors. A scroller left at its content's end is put at its end, where it is then; one that follows its end itself (a transcript) marks itself `data-follows-end`, and is only told so for a frame (`data-restoring="end"`): it owns its position and puts itself there, unless a message it reveals for this visit takes the place (followed by the chrome as its content grows, a running turn would keep it restoring). A
+  classes, on a scroller's ancestors. A scroller left at its content's end is put at its end, where it is then (in a `flex-direction: column-reverse` scroller the end is position 0); one that follows its end itself (a transcript) marks itself `data-follows-end`, and is only told so for a frame (`data-restoring="end"`): it owns its position and puts itself there, unless a message it reveals for this visit takes the place (followed by the chrome as its content grows, a running turn would keep it restoring). A
   scroller in a sheet or a popup (a portal outside the main area) is not kept: Back closes it.
 - **A list keeps its reader's row, not the pixel**: rows whose heights may come out otherwise when the list is drawn
   again (a list's rows drawn anew, or loaded anew) carry `data-scroll-anchor="<a key stable for
@@ -843,7 +859,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   one to undo. Second, bring in the row it is put back by: while none of the rows is drawn, the scroller carries
   `data-scroll-wanted="<key>"` (the first row it showed). The list loads until that row is among its rows (earlier pages
   one after another), then sets `data-scroll-wanted-at` on the scroller to where the row's top lies in its content (in
-  pixels from the content's top, as `scrollTop` counts), again as its layout changes, and drops it once
+  pixels as `scrollTop` counts: from the content's top, or from its end, negative, in a `column-reverse` scroller), again as its layout changes, and drops it once
   `data-scroll-wanted` goes. The chrome scrolls there, so the list draws the row, and then places the row at its offset.
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
 - Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, full-screen drawer below); every
@@ -851,7 +867,8 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
   `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
   swipes, Escape and focus (`plugins/things/row-sheet.tsx`). For form fields wrap the portal in
-  `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
+  `Drawer.VirtualKeyboardProvider`, but on Android (ERNDL-1987), and keep the drawer above the keyboard
+  (`plugins/home/act.tsx`).
 - **A question before an act**: a row's act asks in place, `ConfirmPopover {
   trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
   every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
@@ -1172,9 +1189,9 @@ useCommand(NewTerminal, canMake ? () => create.run((ctx) => terminals.create({ a
   focus's path (a hidden tab's view keeps its handler but holds no focus), so a command of a view nobody shows does
   nothing and the key goes on to the browser. A handler that asks first answers `{ page: <MovePage … /> }`: Cmd+K opens
   on that page, which draws its choices with the commands plugin's `CommandGroup` and `CommandItem` (`/v1/web/commands`;
-  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up;
-  `onContinue` goes on within the page, Tab on the highlighted choice; `disabled` prevents both) and filters them by
-  `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
+  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up,
+  closing a menu opened on that page; `onContinue` goes on within the page, Tab on the highlighted choice; `disabled`
+  prevents both) and filters them by `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
   page's own to the field, a parent's before its parts').
   A control opens the menu on a titled page with `useOpenCommandMenu()`.
 - **Query actions** use the same command declaration and handler. Add
@@ -1253,17 +1270,17 @@ type PlaceEntry = {
 };
 ```
 
-`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2,
-Pinned 10, Places 50; This Pi's Plugins 10, Policy 11: each owner documents its numbers with the registry, so a plugin
+`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2, Pinned 10,
+Places 50, Archive 90; This Pi's Plugins 10, Policy 11: each owner documents its numbers with the registry, so a plugin
 places itself between them); everywhere else entries come in plugin order. The place registries: `CodingRailSections`
 (`/v1/web/coding`: the rail's `header` and `body`), `SessionParts` (`/v1/web/transcript`: a session frame's `header`, a
-view of its area, `side`), `ComposerParts` (`/v1/web/transcript`: buttons at `controls`, `footer` and `below`, how
-files upload at `attach`; completions at `suggestions` with fields of their own instead of a `component`), `HomeParts`
-(`/v1/web/home`: the `tile` beside Coding), `ProfileRows` (`/v1/web/preferences`: a row of the person's `profile`),
+view of its area, `side`), `ComposerParts` (`/v1/web/transcript`: buttons at `controls`, `footer` and `below`, how files
+upload at `attach`; completions at `suggestions` with fields of their own instead of a `component`), `HomeParts`
+(`/v1/web/home`: a `tile` after Coding), `ProfileRows` (`/v1/web/preferences`: a row of the person's `profile`),
 `PiSettings` (`/v1/web`: a row of Pi's Settings face in `this-pi`, its owners' This Pi, the chrome's Plugins 10 and
-Policy 11 among them, or in `things`, after Pi's things), `MachineSettingsParts` (`/v1/web/environments`: the `end`
-of every machine's Settings part) and `PublicAddressParts` (`/v1/web/things`: where a link would work only on this
-device, under an invite link at `invite`, drawn by the things plugin's invite sheet, and in "Sign in another device" at
+Policy 11 among them, or in `things`, after Pi's things), `MachineSettingsParts` (`/v1/web/environments`: the `end` of
+every machine's Settings part) and `PublicAddressParts` (`/v1/web/things`: where a link would work only on this device,
+under an invite link at `invite`, drawn by the things plugin's invite sheet, and in "Sign in another device" at
 `device`, drawn by the sign-in plugin's panel; by `order`, though no entry is the drawer's own, so that Radius's way,
 10, comes before Public address's, 20, whatever the folders' order) and `ShareParts` (`/v1/web/things`: what access
 given here lets people do through a plugin, atop Share at `share` and in an invite link's sheet at `invite`, each part
@@ -1293,10 +1310,10 @@ Every token, registry and hook by area: [ui-extension-points.md](ui-extension-po
 
 ## Browser tests
 
-[testing.md](testing.md) owns them: page stand-ins ("The page, stand-ins": a component's rows and changes, a grant
-change, the exact history moves of an act or a sheet, renders per row, a hook's identity, in milliseconds), and "UI
-tests" in a browser: both widths, visibility, the first wave from gated frames, the real history, and the A → B → A
-switch that catches state carried from one target to the next. Page stand-ins render under React's StrictMode, always:
+[testing.md](testing.md) owns them: component tests ("Component tests in a browser": a component's rows and changes, a
+grant change, the exact history moves of an act or a sheet, renders per row, a hook's identity), and "UI tests" of the
+whole page: both widths, the first wave from gated frames, a reload, and the A → B → A switch that catches state carried
+from one target to the next. Component tests render under React's StrictMode, always:
 a write during render, a side effect run twice and an effect that doesn't clean up fail there ("Footguns").
 
 ## Footguns
@@ -1305,7 +1322,7 @@ Six rules every page component keeps, each with its wrong and right code: a ref 
 through `useEffectEvent`; nothing is made, attached or mutated during render; calls go only through `useAction`
 ("Holds"); every switch over a hold or a list handles its four states ("Holds"); what shows is followed state or a
 list, never a method's answer fetched in an effect; code after an `await` checks that its opening is still current
-before it closes a sheet or navigates. Page stand-ins render under StrictMode, so a break of the first two shows there.
+before it closes a sheet or navigates. Component tests render under StrictMode, so a break of the first two shows there.
 
 **A ref written during render.** A render React throws away (StrictMode's second one, an interrupted transition)
 still wrote it, and a handler then reads a value from a render that never committed.

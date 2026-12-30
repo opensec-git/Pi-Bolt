@@ -5,9 +5,12 @@
 // recovers by itself after a backoff (1 s, doubling with each failure within the hour, up to 10 minutes), or at once
 // on `retry` or a rollout: a person's input that crashes the worker never keeps the session from everyone, and one that
 // crashes it on every start costs a fork per backoff. A running worker's lost link (either side's heartbeat, a
-// protocol error) is no crash: the next start forks again, as Chord's workers do. A stop suspends the session until
+// protocol error) is no crash: the next start forks again. A stop suspends the session until
 // `retry`: a rollout, a stop, a backoff's recovery and `close` recover the route, never lift a stop (the base holds
 // every restart against a start the route has not settled). A rollout also reaches a start that has not forked yet.
+//
+// A worker that says it is outdated (Pi's code on disk changed under the running server) fails its session as a crash
+// does, and people are told to restart Pi (`WorkerRefusals`) until a retry or a rollout tries again.
 //
 // `close` refuses new starts, forks nothing for a start under way and stops every worker at once, not after what its
 // session queued: a start queued behind a worker that does not answer would wait for its exit forever. It recovers
@@ -63,7 +66,7 @@ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /** How long a worker may take to be ready before it is killed. */
 export const START_MS = 60_000;
 
-/** How long after a session recovered from a lost link another one fails it (Chord's workers: 1 minute). */
+/** How long after a session recovered from a lost link another one fails it. */
 export const RECOVERY_MS = 60_000;
 
 /** How long a session's first failure waits before it recovers; each failure in a row doubles it. */
@@ -82,11 +85,14 @@ export const FAILURES_MS = 60 * 60_000;
 export class LocalRunner implements WorkerRunner {
 	readonly #runtime: () => RunnerRuntime;
 	readonly #queues = new Map<SessionId, WorkerQueue>();
+	readonly #refused: (session: SessionId, refused: boolean) => void;
 	/** Set once its object ended or `close` started: nothing forks after it, and a lost link is the close's. */
 	#closing = false;
 
-	constructor(runtime: () => RunnerRuntime) {
+	/** `refused` is told a session whose worker is outdated, and when that may be over (a retry, a rollout, a start). */
+	constructor(runtime: () => RunnerRuntime, refused: (session: SessionId, refused: boolean) => void = () => {}) {
 		this.#runtime = runtime;
+		this.#refused = refused;
 	}
 
 	start(address: Address<typeof Session>, context: Context): Promise<StartedWorker> {
@@ -262,11 +268,16 @@ export class LocalRunner implements WorkerRunner {
 			codeCache: join(runtime.cacheDir, "v8"),
 			scripts,
 			excluded,
+			contracts: runtime.worker.contracts,
 		} as const;
 		const worker = new WorkerProcess(runtime, start, START_MS, context);
 		queue.worker = worker;
+		void worker.started.then(() => {
+			if (worker.status === "running") this.#refused(session, false);
+		});
 		void worker.gone.then((exit) => {
 			if (queue.worker === worker) queue.worker = undefined;
+			if (worker.outdated) this.#refused(session, true);
 			if (exit.kind === "crash") this.#fail(queue, exit.reason, context);
 			else if (exit.kind === "lost") this.#lost(queue, exit.reason, context);
 			this.#forget(queue);
@@ -346,6 +357,7 @@ export class LocalRunner implements WorkerRunner {
 	#clearFailure(session: SessionId): void {
 		const queue = this.#queues.get(session);
 		if (queue === undefined) return;
+		this.#refused(session, false);
 		clearTimeout(queue.retrying);
 		queue.retrying = undefined;
 		queue.failed = undefined;

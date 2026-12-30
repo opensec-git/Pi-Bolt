@@ -6,6 +6,7 @@
 // whole conversation; each phase bounded, so a failed precondition throws instead of looping.
 
 import type { Browser } from "@earendil-works/pi-roam/v1/testing";
+import { pending } from "../src/api/v1/testing/waits.ts";
 
 /**
  * Counts each row's renders per commit in `window.rowRenders` (by row key), those of a row already drawn (not its
@@ -78,6 +79,14 @@ export const VISIBILITY = `(() => {
 	Object.defineProperty(document, "visibilityState", { get: () => state, configurable: true });
 	window.setVisibility = (next) => { state = next; document.dispatchEvent(new Event("visibilitychange")); };
 })();`;
+
+/**
+ * Lays the transcript out as Safari before 27 does, which has no scroll anchoring: `CSS.supports` says none, Chromium's
+ * anchoring is off on the scroller, and every row is laid out at its height (a constructed style sheet: the page's CSP
+ * refuses an inline one). Install it with `beforeLoad`. The transcript then stands on its end (`data-reversed`), its
+ * position 0 there: `backToTheEnd` and `loadAll` count from its top and don't work with it.
+ */
+export const NO_ANCHORING = `(() => { const supports = CSS.supports.bind(CSS); CSS.supports = (property, value) => String(property).includes("overflow-anchor") ? false : value === undefined ? supports(property) : supports(property, value); const sheet = new CSSStyleSheet(); sheet.replaceSync("[data-transcript-scroller] { overflow-anchor: none !important; } [data-row-key] { content-visibility: visible !important; }"); document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; })()`;
 
 /** Installs `source` before every next document of the page; its id, to remove it. */
 export async function beforeLoad(browser: Browser, source: string): Promise<string> {
@@ -154,16 +163,23 @@ export const EDGE_SHOWN = `(() => {
 export async function loadAll(browser: Browser): Promise<void> {
 	if ((await browser.evaluate<string | null>(EDGE)) === "start") return;
 	await leaveTheEnd(browser);
-	while ((await browser.evaluate<string | null>(EDGE)) !== "start") {
-		const height = await browser.evaluate<number>(
-			`document.querySelector("[data-transcript-scroller]").scrollHeight`,
-		);
-		await browser.evaluate(`document.querySelector("[data-transcript-scroller]").scrollTop = 0`);
-		await browser.wait(
-			`${EDGE} === "start" || (${EDGE} !== "loading" && document.querySelector("[data-transcript-scroller]").scrollHeight > ${height})`,
-		);
+	// Hundreds of steps on a long conversation. Watch the layout in the page instead of making several
+	// DevTools calls per step, each of which can miss a frame.
+	const wait = pending(() => "loading the transcript: the list grows or the start shows");
+	try {
+		await browser.evaluate(`(async () => {
+			const list = document.querySelector("[data-transcript-scroller]");
+			while (${EDGE} !== "start") {
+				const height = list.scrollHeight;
+				list.scrollTop = 0;
+				do await new Promise(requestAnimationFrame);
+				while (${EDGE} !== "start" && (${EDGE} === "loading" || list.scrollHeight <= height));
+			}
+			list.scrollTop = 0;
+		})()`);
+	} finally {
+		wait.settle();
 	}
-	await browser.evaluate(`document.querySelector("[data-transcript-scroller]").scrollTop = 0`);
 	await browser.wait(EDGE_SHOWN);
 	await rest(browser);
 }

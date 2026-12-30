@@ -9,7 +9,7 @@
 // with the way the person picked and Sign in another way asking again); Try again asking again after a way the provider
 // doesn't offer, and after an attempt this page made no choice in; Anthropic's browser login on this loopback page
 // (pi-ai listening on the server's loopback): the browser's return finishes it by itself, and the address pasted under
-// "Doesn't work?", whole or as `code#state`, does too (the page that can't come back: `auth/test/sign-in-form.stand-ins.test.tsx`).
+// "Doesn't work?", whole or as `code#state`, does too (the page that can't come back: `auth/test/sign-in-form.component.test.tsx`).
 // Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -197,8 +197,11 @@ describe("signing in to make a model provider", { skip: BROWSER_SKIP }, () => {
 		};
 		try {
 			await makeStep(w, "anthropic", KIND);
+			await b.evaluate("window.open = () => null");
 			await b.settled('[data-providers-method-item="api_key"]');
 			await b.click('[data-providers-method-item="api_key"]');
+			// The key question grows the centred dialog: OAuth moves under Rename's old centre.
+			await w.shows('[data-providers-prompt="secret"]');
 			await rename("  ");
 			await w.shows("[data-things-make-missing]");
 			await b.settled("[data-providers-prompt]");
@@ -211,7 +214,6 @@ describe("signing in to make a model provider", { skip: BROWSER_SKIP }, () => {
 			assert.equal(await b.text("[data-things-make-go]"), "Make");
 			// The dialog resizes as the form changes. Activate the choices without aiming at moving rows: each starts its
 			// method, the API key's last.
-			await b.evaluate("window.open = () => null");
 			for (const method of ["oauth", "api_key"]) {
 				const row = `[data-providers-method-item="${method}"]`;
 				await b.evaluate(`document.querySelector('${row}').click()`);

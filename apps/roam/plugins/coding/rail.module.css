@@ -80,8 +80,7 @@
 	line-clamp: none;
 }
 
-/* Rows stand one under the other, no gap between them: a level's sessions and places, its Archive and its things
- * alike. */
+/* Rows stand one under the other, no gap between them: a level's sessions, places and things alike. */
 .rail :is(ul, .level) {
 	gap: 0;
 }
@@ -533,7 +532,7 @@
 	padding-block-end: 0;
 }
 
-/* Only Global has a label, after Archive. Unlabelled things below the root follow the other rows flush. */
+/* Only Global has a label, after the root's places. Unlabelled things below the root follow the other rows flush. */
 .things:has(> .groupLabel) {
 	margin-block-start: var(--rail-group-gap);
 }
@@ -620,7 +619,7 @@
 	min-inline-size: 0;
 }
 
-/* One line, ending in an ellipsis when longer than its room; the row's menu and Settings name it whole. */
+/* One line, ending in an ellipsis when longer than its room; the row's tooltip, its menu and Settings name it whole. */
 .name {
 	display: block;
 	min-inline-size: 0;

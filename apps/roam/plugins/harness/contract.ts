@@ -71,7 +71,7 @@ export function conversationId(key: ConversationKey): ConversationId {
 
 /**
  * A conversation's tools allowlist (a subagent's, set by the main agent only): direct tool names (`read`, `bash`) and
- * code-mode namespaces (`pi__markdown_documents__document`); `[]`: no tools but `subagent`, which every subagent keeps. `null` on a
+ * code-mode namespaces (`pi__markdown_documents__document`); `[]`: no tools at all. `null` on a
  * setting: none of its own, everything the main agent has.
  */
 export const ToolsAllowlist = arr(str({ min: 1, max: 200 }));
@@ -103,6 +103,9 @@ export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhig
 
 /** How hard the model thinks (Durable's levels). */
 export const ThinkingLevel = oneOf(...THINKING_LEVELS);
+
+/** How hard the model thinks (see `ThinkingLevel`). */
+export type ThinkingLevel = Static<typeof ThinkingLevel>;
 
 /**
  * A model choice's fields (`ModelChoice`'s), bounds included: what another form of a choice builds on (a config file

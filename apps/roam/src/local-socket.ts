@@ -27,9 +27,11 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import { processLock } from "@earendil-works/chord/workers/child";
+import { processLock } from "@earendil-works/chord/workers";
 import type { EpochMs } from "./api/v1/shared/ids.ts";
 import { type FailedStart, isFailedStarts } from "./files.ts";
+import type { HandOver } from "./hand-over.ts";
+import { isListenHost, type ListenHost } from "./listen-hosts.ts";
 import { dropKey, isNonce, isProof, listenPipe, newKey, newNonce, pipeOf, proofOf, readKey } from "./local-pipe.ts";
 
 /** A held socket: `release` closes it and removes its file (the process's exit does too). */
@@ -63,7 +65,13 @@ export type ServerStatus =
 			readonly pid: number;
 			readonly workers: readonly number[];
 			readonly port: number;
+			/** The address it listens on: `0.0.0.0` reaches it on every IPv4 interface. */
+			readonly host: ListenHost;
+			/** The host names its start admitted (`--public-host`), besides the plugins'. */
+			readonly publicHosts: readonly string[];
 			readonly version: string;
+			/** Which build it is (`build` in `install.ts`); `null` from a checkout or an earlier build, which has none. */
+			readonly build: string | null;
 			/** When it listened. */
 			readonly startedAt: EpochMs;
 			/** What an apply in flight waits on, and since when; `null` with none. */
@@ -83,12 +91,26 @@ export type ServerAnswer =
 	| { readonly kind: "invalid" };
 
 /** What the command asks the supervisor. */
-export type SupervisorRequest = { readonly kind: "status" } | { readonly kind: "stop" };
+export type SupervisorRequest =
+	| { readonly kind: "status" }
+	| { readonly kind: "stop" }
+	/** Start a restart's helper (`hand-over.ts`), which stops this supervisor and starts the Pi again. */
+	| { readonly kind: "hand-over"; readonly helper: HandOver };
 
 /** What the supervisor answers. */
 export type SupervisorAnswer =
-	/** `server`: its server's pid while one runs. */
-	| { readonly kind: "supervising"; readonly pid: number; readonly server: number | null }
+	/**
+	 * `server`: its server's pid while one runs. `command`: Node's arguments it starts its server with, the start's own
+	 * flags among them; an earlier build's answers without.
+	 */
+	| {
+			readonly kind: "supervising";
+			readonly pid: number;
+			readonly server: number | null;
+			readonly command?: readonly string[];
+	  }
+	/** The helper runs: its pid. */
+	| { readonly kind: "handed-over"; readonly pid: number }
 	| { readonly kind: "stopping" }
 	| { readonly kind: "invalid" };
 
@@ -197,21 +219,31 @@ export const ASK_MS = 5000;
 
 /**
  * Asks the server on `dataDir`; an answer of a shape Pi Roam does not know rejects. A running server of an earlier
- * build answers its status without the fields added since (`applying`, `failedStarts`, `failing`): it runs all the
- * same, read as waiting on no apply, with no failed start and nothing failing.
+ * build answers its status without the fields added since (`applying`, `build`, `failedStarts`, `failing`, `host`,
+ * `publicHosts`): it runs all the same, read as waiting on no apply, with no failed start and nothing failing, on
+ * loopback with no host name of its start's, its build not known.
  */
 export async function askServer(dataDir: string, request: ServerRequest, ms: number): Promise<Reply<ServerAnswer>> {
 	const reply = await known(serverSocket(dataDir), request, ms, isServerAnswer);
 	if (reply.kind !== "answered") return reply;
 	const { answer } = reply;
 	if (answer.kind !== "running") return { kind: "answered", answer };
-	const { applying = null, failedStarts = [], failing = [] } = answer;
-	return { kind: "answered", answer: { ...answer, applying, failedStarts, failing } };
+	const {
+		applying = null,
+		build = null,
+		failedStarts = [],
+		failing = [],
+		host = "127.0.0.1",
+		publicHosts = [],
+	} = answer;
+	return { kind: "answered", answer: { ...answer, applying, build, failedStarts, failing, host, publicHosts } };
 }
 
 /** A running server's status as servers of earlier builds answer it too: without the fields added since. */
-type AnsweredRunning = Omit<Running, "applying" | "failedStarts" | "failing"> &
-	Partial<Pick<Running, "applying" | "failedStarts" | "failing">>;
+type AnsweredRunning = Omit<Running, AddedFields> & Partial<Pick<Running, AddedFields>>;
+
+/** The fields of a running server's status added since the first build. */
+type AddedFields = "applying" | "build" | "failedStarts" | "failing" | "host" | "publicHosts";
 
 /** A running server's status. */
 type Running = Extract<ServerStatus, { readonly kind: "running" }>;
@@ -686,7 +718,12 @@ function isServerAnswer(value: unknown): value is AnsweredServer {
 				(answer.port as number) > 0 &&
 				(answer.port as number) <= 65535 &&
 				typeof answer.version === "string" &&
+				(answer.build === undefined || answer.build === null || typeof answer.build === "string") &&
 				typeof answer.startedAt === "number" &&
+				(answer.host === undefined || isListenHost(answer.host)) &&
+				(answer.publicHosts === undefined ||
+					(Array.isArray(answer.publicHosts) &&
+						answer.publicHosts.every((name: unknown) => typeof name === "string"))) &&
 				(answer.failedStarts === undefined || isFailedStarts(answer.failedStarts)) &&
 				(answer.failing === undefined ||
 					(Array.isArray(answer.failing) && answer.failing.every((name: unknown) => typeof name === "string")))
@@ -708,8 +745,19 @@ function isServerAnswer(value: unknown): value is AnsweredServer {
 function isSupervisorAnswer(value: unknown): value is SupervisorAnswer {
 	const answer = value as Record<string, unknown> | null;
 	if (typeof answer !== "object" || answer === null) return false;
-	if (answer.kind === "supervising") return isPid(answer.pid) && (answer.server === null || isPid(answer.server));
-	return answer.kind === "stopping" || answer.kind === "invalid";
+	switch (answer.kind) {
+		case "supervising":
+			return (
+				isPid(answer.pid) &&
+				(answer.server === null || isPid(answer.server)) &&
+				(answer.command === undefined ||
+					(Array.isArray(answer.command) && answer.command.every((word: unknown) => typeof word === "string")))
+			);
+		case "handed-over":
+			return isPid(answer.pid);
+		default:
+			return answer.kind === "stopping" || answer.kind === "invalid";
+	}
 }
 
 /** Whether `value` is a list of pids. */

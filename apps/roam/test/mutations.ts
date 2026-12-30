@@ -3,9 +3,6 @@
 
 import { type Mutation, mutate } from "./mutate.ts";
 
-/** The page stand-ins' people lists' test (ERNDL-1738). */
-const PEOPLE = "test/stand-in-people.test.tsx";
-
 /** The mutations, one per rule the design names. */
 const MUTATIONS: readonly Mutation[] = [
 	{
@@ -21,7 +18,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/scope-walk.ts",
 		find: 'return scope.kind === "page" && scopes.pageOff > 0;',
 		replace: "return false;",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "no page-level command runs while switched off",
 	},
 	{
@@ -29,7 +26,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/scope-walk.ts",
 		find: "if (topmost === undefined || (topmost.scope !== undefined && isInside(start, topmost.scope))) return start;",
 		replace: "return start;",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the view under the popup gets nothing",
 	},
 	{
@@ -37,7 +34,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "if (pending === undefined && isPlainPress(event) && isTextField(focused)) return LEFT_FIELD;",
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the first step leaves them alone",
 	},
 	{
@@ -45,7 +42,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "if (walk.chords.length > 0) {",
 		replace: "if (walk.chords.length < 0) {",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the one-step key of the same press doesn't run",
 	},
 	{
@@ -53,7 +50,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: 'if (scope === kept || (step === "second" && found !== undefined)) break;',
 		replace: 'if (step === "second" && found !== undefined) break;',
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the terminal keeps Ctrl+R",
 	},
 	{
@@ -61,7 +58,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "return !event.shiftKey && (LETTER_PLACE.test(event.code) || CONTROL_PLACES.has(event.code));",
 		replace: "return LETTER_PLACE.test(event.code) || CONTROL_PLACES.has(event.code);",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "Ctrl+Shift+K in a terminal opens the menu",
 	},
 	{
@@ -69,7 +66,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "if (CONTROL_CHARACTERS.has(event.key)) return true;",
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the terminal keeps Ctrl+_",
 	},
 	{
@@ -77,7 +74,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "if (pending === undefined && isPlainPress(event) && isTextField(focused)) return LEFT_FIELD;",
 		replace: "if (isPlainPress(event) && isTextField(focused)) return LEFT_FIELD;",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the terminal leaves the second step to the command",
 	},
 	{
@@ -85,7 +82,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: 'if (pending !== undefined && event.key === "Escape") return CANCELLED;',
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "Escape cancels the first step before any key ending in it",
 	},
 	{
@@ -93,7 +90,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "const refusal = argsRefusal(bound, input.commands);",
 		replace: "const refusal = chord ? undefined : argsRefusal(bound, input.commands);",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the one-step key runs past the refused two-step one",
 	},
 	{
@@ -101,8 +98,8 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: 'window.addEventListener("focusout", cancel, true);',
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
-		fails: "a focus change ends the first step, also one to the body",
+		tests: ["test/key-dispatch.component.test.tsx"],
+		fails: "the hint gone after the blur",
 	},
 	{
 		rule: "a handler held from before its unmount runs nothing",
@@ -149,7 +146,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: 'if (typeof result !== "object" || result === null || !("page" in result)) return;',
 		replace: "if (result === undefined) return;",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "a value that is no page opens no menu",
 	},
 	{
@@ -157,7 +154,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "if (words !== undefined) menu?.failed(command, words);",
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the failure shown",
 	},
 	{
@@ -165,7 +162,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "\t\t\t\tmenu?.failed(command, error);",
 		replace: "",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the failure shown",
 	},
 	{
@@ -173,7 +170,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/key-dispatch.ts",
 		find: "\t\tmenu?.failed(command, error);\n\t\treturn;",
 		replace: "\t\tthrow error;",
-		tests: ["test/key-dispatch.stand-ins.test.tsx"],
+		tests: ["test/key-dispatch.component.test.tsx"],
 		fails: "the throw told to the menu",
 	},
 	{
@@ -403,11 +400,35 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a memo keyed on useSheet reads its sheet open",
 	},
 	{
+		rule: "a page remount starts focus over",
+		file: "src/web/page.tsx",
+		find: "resetFocusOnRemount();",
+		replace: "",
+		tests: ["test/page-remount.test.ts"],
+		fails: "the new composer takes focus after the apply",
+	},
+	{
+		rule: "a key after arrival keeps the focus with the reader",
+		file: "src/api/v1/web/route.ts",
+		find: 'page.addEventListener("keydown", pressed, true);',
+		replace: "",
+		tests: ["test/route.component.test.tsx"],
+		fails: "a key after arrival keeps the focus with the reader",
+	},
+	{
+		rule: "a press before the composer arrives keeps the focus with the reader",
+		file: "src/api/v1/web/route.ts",
+		find: 'page.addEventListener("pointerdown", pressed, true);',
+		replace: "",
+		tests: ["plugins/transcript/test/composer.component.test.tsx"],
+		fails: "the focus stayed where the reader moved it",
+	},
+	{
 		rule: "a correction of the page keeps the modal route as the entry has it",
 		file: "src/api/v1/web/route.ts",
 		find: "correction(withModalRoute(to.page, to.modalRoute ?? addressParts(here).modalRoute), here, state),",
 		replace: "correction(withModalRoute(to.page, to.modalRoute), here, state),",
-		tests: ["test/route.stand-ins.test.tsx"],
+		tests: ["test/route.component.test.tsx"],
 		fails: "the modal route kept, last, and the key",
 	},
 	{
@@ -415,7 +436,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/route.ts",
 		find: 'const kept = now.page === to.page && now.modalRoute !== to.modalRoute ? keyOf(state) : "";',
 		replace: 'const kept = "";',
-		tests: ["test/route.stand-ins.test.tsx"],
+		tests: ["test/route.component.test.tsx"],
 		fails: "the page's key kept",
 	},
 	{
@@ -439,7 +460,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/route.ts",
 		find: 'return url === here && keyOf(state) !== "" ? undefined : { url, state: keyed(state) };',
 		replace: "return { url, state: keyed(state) };",
-		tests: ["test/page-stand-ins.test.tsx"],
+		tests: ["test/page-moves.test.tsx"],
 		fails: "the correction written once",
 	},
 	{
@@ -447,7 +468,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/sheet.ts",
 		find: "\t\tsheets.keep(owner);\n",
 		replace: "",
-		tests: ["test/page-stand-ins.test.tsx"],
+		tests: ["test/page-moves.test.tsx"],
 		fails: "the replay ended nothing",
 	},
 	{
@@ -455,7 +476,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/sheet.ts",
 		find: "\t\t\tif (live.current) sheets.leave(owner);\n\t\t\telse sheets.release(owner);",
 		replace: "\t\t\tsheets.release(owner);",
-		tests: ["test/page-stand-ins.test.tsx"],
+		tests: ["test/page-moves.test.tsx"],
 		fails: "the replay ended nothing",
 	},
 	{
@@ -463,7 +484,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/api/v1/web/sheet.ts",
 		find: "\t\t\tif (live.current) sheets.leave(owner);\n\t\t\telse sheets.release(owner);",
 		replace: "\t\t\tsheets.leave(owner);",
-		tests: ["test/sheet.stand-ins.test.tsx"],
+		tests: ["test/sheet.component.test.tsx"],
 		fails: "the first's close back, then the second's push",
 	},
 	{
@@ -863,7 +884,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1893: a restart refuses packages installed at other versions than the lockfile's",
-		file: "src/start-check.ts",
+		file: "src/npm-lock.ts",
 		find: "INSTALLED_FIELDS.some((field) => entry[field] !== has[field])",
 		replace: "false",
 		tests: ["test/start-check.test.ts"],
@@ -871,7 +892,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1893: a package optional on another system is no install problem",
-		file: "src/start-check.ts",
+		file: "src/npm-lock.ts",
 		find: "entry.optional !== true",
 		replace: "true",
 		tests: ["test/start-check.test.ts"],
@@ -879,7 +900,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1893: a restart refuses packages installed that the lockfile no longer names",
-		file: "src/start-check.ts",
+		file: "src/npm-lock.ts",
 		find: "for (const path of installed.keys()) if (!wanted.has(path)) differing.push(path);",
 		replace: "",
 		tests: ["test/start-check.test.ts"],
@@ -1445,6 +1466,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "keepPage(response)",
 		tests: ["test/service-worker.test.ts"],
 		fails: "the tokens kept at the install",
+	},
+	{
+		rule: "a page test has no service worker by default",
+		file: "src/api/v1/testing/open-page.ts",
+		find: "if (!serviceWorker) await withoutServiceWorker(browser);",
+		replace: "",
+		tests: ["test/kept-servers.test.ts"],
+		fails: "no service worker by default",
 	},
 	{
 		rule: "ERNDL-1599: one visit starts offline with the page's colours",
@@ -2020,10 +2049,26 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1538: the workers' compile cache is in the Pi's cache directory",
 		file: "plugins/runner/worker-process.ts",
-		find: 'NODE_COMPILE_CACHE: join(runtime.cacheDir, "node")',
-		replace: 'NODE_COMPILE_CACHE: join(runtime.dataDir, "cache", "node")',
+		find: 'NODE_COMPILE_CACHE: join(runtime.cacheDir, "workers")',
+		replace: 'NODE_COMPILE_CACHE: join(runtime.dataDir, "cache", "workers")',
 		tests: ["plugins/runner/test/runner.test.ts"],
 		fails: "the workers' compile cache is in the Pi's cache directory",
+	},
+	{
+		rule: "a worker's commands don't inherit its compile cache",
+		file: "src/worker.ts",
+		find: "	delete process.env.NODE_COMPILE_CACHE;\n",
+		replace: "",
+		tests: ["test/skeleton.test.ts"],
+		fails: "a command inherits no compile cache",
+	},
+	{
+		rule: "a start clears the old compile cache away",
+		file: "src/server.ts",
+		find: "void sweepCache(dirs.cache, own.context.abortSignal);",
+		replace: "void sweepCache;",
+		tests: ["test/cache-sweep.test.ts"],
+		fails: "the old cache is still there",
 	},
 	{
 		rule: "code colors: a block is colored only once it shows, the first until told",
@@ -2752,7 +2797,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "\t}, [blocks]);\n",
 		replace: "\t}, [blocks, onShown]);\n",
 		tests: ["test/code-colors.test.tsx"],
-		fails: "one observer, told once",
+		fails: "one observer kept, told once",
 	},
 	{
 		rule: "the page's address follows a Back told by popstate alone (page audit)",
@@ -2760,7 +2805,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: '\twindow.addEventListener("popstate", changed);\n\treturn () => {\n\t\tnavigation.removeEventListener("currententrychange", changed);',
 		replace: '\treturn () => {\n\t\tnavigation.removeEventListener("currententrychange", changed);',
 		tests: ["test/popstate-back.test.tsx"],
-		fails: 'assert.equal(shown("address"), "/")',
+		fails: "the address follows the Back",
 	},
 	{
 		rule: "a hosted route calls the host callback of a committed render only (page audit)",
@@ -2802,123 +2847,8 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: ["test/committed-callbacks.test.tsx"],
 		fails: "B closes with B's onClose",
 	},
-	{
-		rule: "page stand-ins: a hold the test fails answers failed with its words",
-		file: "src/api/v1/testing/page/page-stand-ins.ts",
-		find: "\t\t\tif (words !== undefined) throw new HoldFailure(words);\n",
-		replace: "",
-		tests: ["test/page-stand-ins.test.tsx"],
-		fails: 'findByText("failed: The kinds are down.")',
-	},
-	{
-		rule: "page stand-ins: a hold the test fails is no error of the page",
-		file: "src/api/v1/testing/page/page-stand-ins.ts",
-		find: '\t\tif (args.some((arg) => typeof arg === "string" && arg.includes(HOLD_FAILURE))) return;\n',
-		replace: "",
-		tests: ["test/page-stand-ins.test.tsx"],
-		fails: "the failure asked for is no error of the page",
-	},
-	{
-		rule: "page stand-ins: a traversal's popstate is told right after its entry change",
-		file: "src/api/v1/testing/page/page-stand-ins.ts",
-		find: '\trecorded.addEventListener("popstate", () => dom.window.dispatchEvent(new dom.window.PopStateEvent("popstate")));\n',
-		replace:
-			'\trecorded.addEventListener("popstate", () =>\n\t\tqueueMicrotask(() => dom.window.dispatchEvent(new dom.window.PopStateEvent("popstate"))),\n\t);\n',
-		tests: ["test/popstate-back.test.tsx"],
-		fails: "no stack after the Forward",
-	},
-	{
-		rule: "page stand-ins: the archive is paged as the real one, 50 first (ERNDL-1738)",
-		file: "src/api/v1/testing/page/people-objects.ts",
-		find: "self.get(ArchivedRows, { workspace: params.workspace }).rows, { first: PAGE }",
-		replace: "self.get(ArchivedRows, { workspace: params.workspace }).rows",
-		tests: [PEOPLE],
-		fails: 'shows("50 Old 60 true")',
-	},
-	{
-		rule: "page stand-ins: a place's invite links and pickers are a Share holder's (ERNDL-1738)",
-		file: "src/api/v1/testing/page/people-objects.ts",
-		find: 'standing === "present" && ticks.includes("share")',
-		replace: 'standing === "present"',
-		tests: [PEOPLE],
-		fails: 'await shows("unavailable");',
-	},
-	{
-		rule: "page stand-ins: the owners' lists are an owner's (ERNDL-1738)",
-		file: "src/api/v1/testing/page/objects.ts",
-		find: "([me]) => (ownerOf(me) ? PRESENT : DENIED)",
-		replace: "() => PRESENT",
-		tests: [PEOPLE],
-		fails: 'shows("unavailable | unavailable | unavailable")',
-	},
-	{
-		rule: "page stand-ins: a person renames themself (ERNDL-1738)",
-		file: "src/api/v1/testing/page/people-objects.ts",
-		find: "? allow({ granted: RENAME })",
-		replace: "? allow({ granted: NO_RENAME })",
-		tests: [PEOPLE],
-		fails: 'shows("Anna no groups rename | Crew: Leo change")',
-	},
-	{
-		rule: "page stand-ins: a place's rung is the nearest own role row on its way (ERNDL-1738)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: "place !== undefined; place = this.#parentOf(place))\n\t\t\tif (place.role !== undefined) return place.role;",
-		replace: "place !== undefined; place = undefined)\n\t\t\tif (place.role !== undefined) return place.role;",
-		tests: [PEOPLE],
-		fails: "Docs:editor:Root/Team/Docs",
-	},
-	{
-		rule: "page stand-ins: a Person only for a row of the Pi's people, the signed-in person's too (ERNDL-1738 review)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: '\t\t\tif (this.person(person) === undefined) return "none";\n',
-		replace: "",
-		tests: [PEOPLE],
-		fails: 'shows("Anna | unavailable | unavailable")',
-	},
-	{
-		rule: "page stand-ins: the signed-in person is their row of the Pi's people, live (ERNDL-1738 review)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: 'return { kind: "person", ...(row ?? this.#as) };',
-		replace: 'return { kind: "person", ...this.#as };',
-		tests: [PEOPLE],
-		fails: 'shows("Anna (owner) | Anna rename | Anna,Leo")',
-	},
-	{
-		rule: "page stand-ins: Share's lists and the pickers take PI_WORKSPACE as no place (ERNDL-1738 review)",
-		file: "src/api/v1/testing/page/objects.ts",
-		find: "workspace === PI_WORKSPACE ? constant(DENIED)",
-		replace: "false ? constant(DENIED)",
-		tests: [PEOPLE],
-		fails: 'shows("unavailable,unavailable,unavailable,unavailable | ready,ready")',
-	},
-	{
-		rule: "page stand-ins: a thing's parties are seen from a place on its path only (ERNDL-1738 review)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: "\t\t\tif (found !== undefined) return found.people ?? [];\n\t\t}\n\t\treturn [];",
-		replace:
-			"\t\t\tif (found !== undefined) return found.people ?? [];\n\t\t}\n\t\treturn this.#thingAt(thing)?.thing.people ?? [];",
-		tests: [PEOPLE],
-		fails: 'shows("Anna | none")',
-	},
-	{
-		rule: "page stand-ins: a group's rename re-admits nobody (ERNDL-1738 recheck)",
-		file: "src/api/v1/testing/page/people-objects.ts",
-		find: 'return allow({ granted: ticks as "change"[], info: first });',
-		replace: 'return allow({ granted: ticks as "change"[], info });',
-		tests: [PEOPLE],
-		fails: "the rename answered",
-	},
 	// No rule for a group gone keeping the info it had (ERNDL-1738 recheck): its holders are denied in the same change,
 	// before anything reads the info, so no test sees the info told then.
-	{
-		rule: "page stand-ins: a pointer's capture ends once its up's dispatch is over (ERNDL-1738 review)",
-		file: "src/api/v1/testing/page/window.ts",
-		find: "\t\t\treturn dispatch.call(this, event);",
-		replace:
-			'\t\t\tif (event.type === "pointerup") captured.delete((event as PointerEvent).pointerId);\n\t\t\treturn dispatch.call(this, event);',
-		tests: ["test/stand-in-window.test.tsx"],
-		fails: "a later window listener sees the capture during the up",
-	},
 	{
 		rule: "onPages leaves the page before its checks, so a member read and never used fails the run (ERNDL-1768 base review 3)",
 		file: "test/page-tools.ts",
@@ -2928,28 +2858,11 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a member read and never used fails the run",
 	},
 	{
-		rule: "page stand-ins: Locate places a group as itself at its home only (ERNDL-1768 base review 3)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: "return seed !== undefined && this.#homeOf(seed.info) === id",
-		replace: "return seed !== undefined",
-		tests: ["test/stand-in-people.test.tsx"],
-		fails: 'shows("people Leo | unavailable | group Crew | unavailable")',
-	},
-	{
-		rule: "page stand-ins: Locate takes its workspace as given, PI_WORKSPACE locating nothing (ERNDL-1768 base review 3)",
-		file: "src/api/v1/testing/page/model.ts",
-		find: "\t\tconst { thing, person, group, under } = target;\n\t\treturn this.#value(`located:",
-		replace:
-			"\t\tid = this.resolved(id);\n\t\tconst { thing, person, group, under } = target;\n\t\treturn this.#value(`located:",
-		tests: ["test/stand-in-people.test.tsx"],
-		fails: 'shows("group Admins | unavailable")',
-	},
-	{
 		rule: "ERNDL-1789: an HTML page's refused frame address shows its words in the frame's place",
 		file: "plugins/html-widgets/widget-frame.tsx",
 		find: 'if (answer.kind === "failed") return <ErrorLine text={answer.error} />;',
 		replace: 'if (answer.kind === "failed") return null;',
-		tests: ["plugins/html-widgets/test/widget-view.stand-ins.test.tsx"],
+		tests: ["plugins/html-widgets/test/widget-view.component.test.tsx"],
 		fails: "the refusal's words",
 	},
 	{
@@ -2957,7 +2870,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/html-widgets/widget-frame.tsx",
 		find: "const answer = loaded?.request === request ? loaded.answer : undefined;",
 		replace: "const answer = loaded?.answer;",
-		tests: ["plugins/html-widgets/test/widget-view.stand-ins.test.tsx"],
+		tests: ["plugins/html-widgets/test/widget-view.component.test.tsx"],
 		fails: "no frame of version 1 under version 2's label",
 	},
 	{
@@ -3598,9 +3511,8 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/web/quiet-reports.ts",
 		find: "else if (!aboutExcluded(error.error, this.#names)) this.#report(error);",
 		replace: "else this.#report(error);",
-		tests: ["test/quiet-reports.test.tsx"],
-		// The held report reaches the page: the case's wait for the names' judgement never ends (it prints the wait).
-		fails: 'assert.deepEqual(reported, ["update_failed", "registry_undeclared acme.polls.cards"])',
+		tests: ["test/quiet-reports.test.ts"],
+		fails: "the plugin's turned off dropped as the names came",
 	},
 	{
 		rule: "ERNDL-1842: printing a failure never throws, whatever was thrown",
@@ -3676,6 +3588,122 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: ["test/start-failures.test.ts"],
 		fails: "a required facet gone refuses the start",
+	},
+	{
+		rule: "the server listens on the start's host",
+		file: "src/server.ts",
+		find: 'host: options.host ?? "127.0.0.1",',
+		replace: 'host: "127.0.0.1",',
+		tests: ["test/server-listen-host.test.ts"],
+		fails: "it listens on every interface",
+	},
+	{
+		rule: "the start's host names are admitted",
+		file: "src/server.ts",
+		find: "(_host, self) => self.contribute(Http, { hosts }));",
+		replace: "() => {});",
+		tests: ["test/server-listen-host.test.ts"],
+		fails: "the start's host name is admitted",
+	},
+	{
+		rule: "a start refuses a running server listening elsewhere than asked",
+		file: "src/bin.ts",
+		find: "if (listen.host !== undefined && listen.host !== running.host)",
+		replace: "if (false)",
+		tests: ["test/command.test.ts"],
+		fails: "a start asking for another --host is refused",
+	},
+	{
+		rule: "--public-host refuses a loopback name",
+		file: "src/bin.ts",
+		find: 'return loopback || name === "0.0.0.0" ? undefined : host;',
+		replace: "return host;",
+		tests: ["test/command.test.ts"],
+		fails: "localhost: no host name a proxy forwards",
+	},
+	{
+		rule: "Apply accepts installs; a targeted apply never",
+		file: "src/applying.ts",
+		find: "if (scope === undefined) {",
+		replace: "{",
+		tests: ["test/applying.test.ts"],
+	},
+	{
+		rule: "an install npm's lockfile doesn't show is not accepted",
+		file: "src/accepted-installs.ts",
+		find: "if (!sameDependencies(manifest, packages.get(key))) return false;",
+		replace: "",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "a lockfile npm's install doesn't match is not accepted",
+		file: "src/accepted-installs.ts",
+		find: "if (installed === undefined ? listed : notInstalled(packages, installed.packages ?? new Map()).length > 0)",
+		replace: "if (false)",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "an install is judged on the bytes discovery read",
+		file: "src/accepted-installs.ts",
+		find: "if (packageHashOf(own, above) !== pkg.hash) return undefined;",
+		replace: "",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "a dependency also optional is locked as optional alone",
+		file: "src/accepted-installs.ts",
+		find: "Object.fromEntries(Object.entries(ranges).filter(([name]) => !Object.hasOwn(optional, name)))",
+		replace: "ranges",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "a lockfile without packages is accepted only as npm 6's",
+		file: "src/accepted-installs.ts",
+		find: "if (lock.packages === undefined) return lock.version === 1;",
+		replace: "if (lock.packages === undefined) return true;",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "a top a sharer lists chord.external at is never accepted",
+		file: "src/accepted-installs.ts",
+		find: "if (sharers.some(listsExternal)) {",
+		replace: "if (false) {",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "an excluded sharer's chord.external needs a restart too",
+		file: "src/accepted-installs.ts",
+		find: "for (const plugin of [...discovery.plugins, ...discovery.excluded.map((each) => each.plugin)])",
+		replace: "for (const plugin of discovery.plugins)",
+		tests: ["test/accepted-installs.test.ts"],
+	},
+	{
+		rule: "the restart verdict follows the installed discovery",
+		file: "src/observed-plugins.ts",
+		find: "if (this.#restart.discovery !== discovery) this.#restart = { discovery, names: restartOnly(discovery) };",
+		replace: "",
+		tests: ["test/plugin-sources/accepted-installs.test.ts"],
+	},
+	{
+		rule: "a kind's first set made in a rollout shows its failed builds on the Apply's record",
+		file: "src/applying.ts",
+		find: "...stepKinds.flatMap((kind) => (made.get(kind) ?? []).map(({ built }) => built)),",
+		replace: "",
+		tests: ["test/plugin-sources/accepted-installs.test.ts"],
+	},
+	{
+		rule: "an Apply's record keeps the installs it left",
+		file: "src/applying.ts",
+		find: "...(installs === undefined ? {} : { installs }),",
+		replace: "",
+		tests: ["test/applying.test.ts"],
+	},
+	{
+		rule: "a failed build no host ran shows on the Apply's record",
+		file: "src/applying.ts",
+		find: "return unreported.length === 0 ? { name, hosts: recorded } : { name, hosts: recorded, unreported };",
+		replace: "return { name, hosts: recorded };",
+		tests: ["test/plugin-sources/accepted-installs.test.ts"],
 	},
 ];
 

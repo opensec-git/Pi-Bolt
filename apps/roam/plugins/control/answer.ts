@@ -45,14 +45,23 @@ export const AS_RECORDED: Named = (plugin) => plugin;
 
 /**
  * `record` with its lines, a restart needed naming `restartBy` as what applies it (`pi-roam restart`, a tool's name),
- * each plugin as `named` names it.
+ * then the installs Apply left (one line for those waiting for `npm install`, one for those only a restart of Pi
+ * loads), each plugin as `named` names it.
  */
 export function applyAnswer(record: ApplyRecord, restartBy: string, named: Named = AS_RECORDED): ApplyAnswer {
-	const { comparison, restartNeeded, stopped } = record;
+	const { comparison, restartNeeded, stopped, installs } = record;
 	return {
 		...record,
 		lines: [
-			...record.steps.flatMap(({ name, hosts }) => hosts.flatMap((host) => linesOf(name, host, named))),
+			...record.steps.flatMap(({ name, hosts, unreported = [] }) => [
+				...hosts.flatMap((host) => linesOf(name, host, named)),
+				...(unreported.length === 0
+					? []
+					: [
+							`${name}  failed to build (no host ran it): ${unreported.map(({ plugin }) => named(plugin)).join(", ")}`,
+							...unreported.flatMap(({ lines }) => indented(lines)),
+						]),
+			]),
 			...(stopped === null ? [] : [`stopped at its ${stopped.step} step`, ...indented(stopped.lines)]),
 			...(restartNeeded.length === 0
 				? []
@@ -62,6 +71,12 @@ export function applyAnswer(record: ApplyRecord, restartBy: string, named: Named
 			...(comparison.kind === "compared"
 				? []
 				: comparison.failed.map(({ base, error }) => `base not compared: ${base}: ${error}`)),
+			...(installs === undefined || installs.waiting.length === 0
+				? []
+				: [`waiting for npm install: ${installs.waiting.map((plugin) => named(plugin)).join(", ")}`]),
+			...(installs === undefined || installs.restart.length === 0
+				? []
+				: [`needs a restart of Pi: ${installs.restart.map((plugin) => named(plugin)).join(", ")}`]),
 		],
 	};
 }
@@ -371,7 +386,9 @@ function rowState(row: SourceRow): string {
 		case "needs_pi_roam":
 			return `needs Pi Roam ${state.range} (this is ${state.runs})`;
 		case "deps_changed":
-			return "dependencies changed: run npm install in its folder, then restart this Pi";
+			return state.next === "apply"
+				? "dependencies changed: run npm install in its folder, then Apply"
+				: "dependencies changed: run npm install in its folder, then restart this Pi (it lists chord.external packages, which Node keeps loaded)";
 		case "ready":
 			break;
 	}

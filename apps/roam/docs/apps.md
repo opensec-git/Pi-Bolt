@@ -92,7 +92,8 @@ the app drawn last stays mounted, so its frame survives every move inside it.
 else the first listed app in plugin order (`pickHomeApp`; Chord's plugin order, by `PluginPath`, the folder path). A
 fresh Pi's default is the home plugin's app `pi.home.app`: its server calls `Things.offerDefaultApp({ app })` at start,
 which sets the default only while none is set, so an owner's choice (Start app under This Pi in Preferences) is
-never replaced. Home draws two buttons, Coding and Craft an app. To list every app but the one drawing the page,
+never replaced. Home draws a tile for Coding, then one for every plugin that adds one (`homePart` with `slot: "tile"`, `/v1/web/home`;
+recipes.md, "I want my app on Home: a tile"): registering an app puts none there. To list every app but the one drawing the page,
 a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome/switcher.ts`, `entriesOf`).
 
 ## Rules
@@ -154,9 +155,11 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   either on hover, on keyboard focus or while its menu is open, no box kept for a mark a row hasn't, so the marks and the
   times all end at the rows' edge; on a phone ⋯ after the cell; a failed session's menu starts with its failure, as ⋯
   covers its mark on a hover), a level nesting one icon and its gap (28 px), so a
-  place's sessions, folders and things start under its name. On desktop, root rows leave 22 px at the start and 16 px
+  place's sessions, folders and things start under its name. Hovering over a row whose name ends in an ellipsis shows
+  the full name in a tooltip. On desktop, root rows leave 22 px at the start and 16 px
   at the end. In the phone drawer they leave 16 px on both sides (8 px inset and 8 px row padding). No lines divide
-  the rail. The gap between Pinned and the tree is 12 px, as is the gap between Archive and Global (`coding/rail.module.css`).
+  the rail. The gap between Pinned and the tree is 12 px, as is the gap between the root's last row and Global;
+  sections stand 8 px apart (`coding/rail.module.css`).
 
   An open place with no rows shows a note, as does the empty Archive. A place with no sessions or places says
   "Nothing here yet". With things shown, the note appears only if none of them shows either. The tree leaves out
@@ -199,7 +202,8 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   desktop uses the same split layout as Global Settings. The list and detail scroll independently. When
   the rail leaves too little room for both, only the detail is visible. On a phone the request opens in
   the same bottom drawer as ⋯. The drawer fits the request up to its viewport limit, then the form scrolls.
-  Closing the detail returns focus to the row or, if it disappeared, the Inbox region.
+  Closing the detail returns focus to the row or, if it disappeared, the Inbox region, which is no control and shows
+  no outline.
   Direct links to `~inbox/<request>` still open the request as a page.
   The up and down chevrons for **Previous request** and **Next request** follow the waiting list's order,
   loading older rows as needed. They stay in the header while the form scrolls. On desktop the
@@ -638,8 +642,9 @@ full ordered list in `model.sections`. The rail stays mounted even when the phon
   Search renders the commands plugin's `CommandMenuButton` with its label as children and the phone drawer's
   `close` as its `onPress`. Header contributions stay mounted while the menu is open.
 - **A group** uses `{ slot: "body", part, order, component, title? }`, below the header actions. Pinned
-  (`pi.coding.pinned-section`) has order 10 and Places (`pi.coding.places`) has order 50. Draw rows through
-  `RailRowView` so they open and have the menu.
+  (`pi.coding.pinned-section`) has order 10, Places (`pi.coding.places`) 50 and Archive
+  (`pi.coding.archive-section`) 90: an order between 50 and 90 puts your group below the tree, above Archive. Draw
+  rows through `RailRowView` so they open and have the menu.
 
   The rail draws a `title` above the section even if the section draws nothing. Without a `title`, an empty section
   takes no room. Pinned omits `title` and draws its own label when the reader has pins. It uses Elanor's group
@@ -779,7 +784,7 @@ itself is keyed by the one it shows: [page.md "Memo and keys"](page.md#memo-and-
   as memo props, the menus apart so a fold or a move renders no line), `coding/rail-menu.tsx` (an open menu holding
   its levels), `coding/fixtures/` (a level source answering a named state).
 - Lists: `coding/rail-sections.tsx` (Places: plain recursion, `OwnLevel`, `RowLevel` and `LevelView`, a component
-  per open level holding what it draws; the root's Archive).
+  per open level holding what it draws; Archive, a section of its own).
 - `coding/session-frame.tsx` (composer only with `send`; `SessionParts` picked by `session-parts.ts`); its area
   `coding/area-grid.ts` (the stored area and the placement rule), `coding/area-moves.ts` (the address and history),
   `coding/session-area.tsx` and `coding/session-strip.tsx` (desktop grid, phone strip); `things/add-thing.tsx`
@@ -797,6 +802,6 @@ itself is keyed by the one it shows: [page.md "Memo and keys"](page.md#memo-and-
   and only the switching paragraph of "The chrome"; §20 "A place's Settings". "(planned)" marks unbuilt parts.
 - [recipes.md](recipes.md): "I want an app", "I want my app's sidebar to stay loaded", the coding app's extension
   points ("I want my plugin's settings on a place's Settings face", "I want my own group in the coding rail", …), "I
-  want a settings screen per level in my app", "I want an app for home".
+  want a settings screen per level in my app", "I want my app on Home: a tile", "I want an app for home".
 - Source: `src/things/page-view.ts`, `view-host.ts`, `use-view-order.ts`; tests `test/things/app-order.test.ts`,
   `coding/test/`, `chrome/test/corner-button.test.ts`.

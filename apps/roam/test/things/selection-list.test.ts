@@ -1,6 +1,7 @@
 // A registered Selection as a page or server code lists it (`selection-list.ts`, `SelectionList`; target §14,
-// "Selections"): a person present in its workspace holds a registered Selection by name (an unknown name, a caller not
-// present, and a Selection of things for anyone but an owner are denied); the server holds any registered one anywhere
+// "Selections"): a person present in its workspace holds a registered Selection by name, one of things too, holding what
+// they may see and following what they are given and lose (an unknown name, a caller not present and an agent are
+// denied; which things: `selection-people.test.ts`); the server holds any registered one anywhere
 // (also under Pi), sees every row, lines and things, with no marks, and is denied an unknown name until a plugin
 // registers it; a `screen` names no viewer; its rows carry the order as their own fields and every mark the viewer has
 // on them, the place key naming only the workspaces its viewer is present in; a time window lists what was touched
@@ -30,6 +31,7 @@ import {
 	SelectionList,
 	type SelectionRow,
 	type Source,
+	sessionOf,
 	type ThingOrWorkspaceId,
 	touchedWithin,
 	until,
@@ -43,7 +45,7 @@ import { NO_PARENT } from "../../src/things/tables.ts";
 import type { World as Engine } from "../../src/things/world.ts";
 import type { Ref } from "../../src/things/world-view.ts";
 import { eventually } from "../until.ts";
-import { TestArea, TestSession } from "./kinds.ts";
+import { Board, TestArea, TestSession } from "./kinds.ts";
 import { type World, worldWithEngine } from "./world.ts";
 
 const testNames = plugin("test");
@@ -81,8 +83,16 @@ const ByPlace = testNames.selection("by-place", {
 	],
 });
 
-/** Everything below (things too): an owner's. */
+/** Everything below, workspaces and things. */
 const Everything = testNames.selection("everything", { kinds: "all", depth: "below", sort: [] });
+
+/** Everything below, inside sessions too, grouped and ordered by where it is. */
+const Placed = testNames.selection("placed", {
+	kinds: "all",
+	depth: "everything",
+	group: "where",
+	sort: [{ by: "where", dir: "asc" }],
+});
 
 /** The sessions right in a workspace the viewer pinned, newest first. */
 const PinnedOnes = testNames.selection("pinned-ones", {
@@ -104,7 +114,7 @@ const Unpinned = testNames.selection("unpinned", {
 const Late = testNames.selection("late", { kinds: [TestSession], depth: "here", sort: [] });
 
 /** What the views plugin registers at the start. */
-const VIEWS = [Newest, Recent, ByPlace, Everything, PinnedOnes, Unpinned];
+const VIEWS = [Newest, Recent, ByPlace, Everything, Placed, PinnedOnes, Unpinned];
 
 /** The server as a principal. */
 const SERVER: PiRoamPrincipal = { kind: "server" };
@@ -201,7 +211,7 @@ async function denied(promise: Promise<unknown>, key: string): Promise<void> {
 }
 
 describe("who holds a World view", () => {
-	it("admits a person present in its workspace; denies one not present, an unknown name, others' things", async () => {
+	it("admits a person present in its workspace; denies one not present, an unknown name, an agent", async () => {
 		const team = await plain(pi, "Team");
 		const ann = await person("Ann", team);
 		const bob = await person("Bob");
@@ -218,14 +228,41 @@ describe("who holds a World view", () => {
 			holding(ann.principal, { selection: "test.none", workspace: team }, async () => {}),
 			"selectionUnknown",
 		);
+		const own = await session(team, "Own", 3);
 		await denied(
-			holding(ann.principal, { selection: Everything.name, workspace: team }, async () => {}),
-			"selectionOwners",
+			holding(
+				{ kind: "worker", session: sessionOf(own) },
+				{ selection: Newest.name, workspace: own },
+				async () => {},
+			),
+			"notGiven",
 		);
-		const owner = await store.machineOwner({}, context);
-		const principal: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
-		await holding(principal, { selection: Everything.name, workspace: pi }, async (held) => {
-			assert.ok(names(held.rows()).includes("Team"));
+	});
+
+	it("gives a person the workspaces and things they may see, live, and ends with their presence", async () => {
+		const team = await plain(pi, "Team");
+		const vault = await plain(team, "Vault");
+		const [ann, owner] = [await person("Ann", team), await store.machineOwner({}, context)];
+		const board = (workspace: WorkspaceId, name: string) =>
+			store.make({ kind: Board.name, workspace, name, input: {}, by: BY }, context);
+		await board(team, "open");
+		const hidden = await board(vault, "hidden");
+		await store.setPrivate({ workspace: vault, private: true }, context);
+		const machineOwner: PiRoamPrincipal = { kind: "person", person: owner.person, name: owner.name };
+		await holding(machineOwner, { selection: Everything.name, workspace: team }, async (held) => {
+			assert.deepEqual(names(held.rows()).sort(), ["Vault", "hidden", "open"]);
+		});
+		await holding(ann.principal, { selection: Everything.name, workspace: team }, async (held, ctx) => {
+			assert.deepEqual(names(held.rows()), ["open"]);
+			const on = { workspace: vault, thing: hidden, party: ann.party };
+			await store.setRole({ ...on, role: "viewer", source: BY, by: BY }, context);
+			await until(held.ref.list, ({ rows }) => rows.length === 2, within("the thing given", ctx));
+			assert.deepEqual(names(held.rows()).sort(), ["hidden", "open"]);
+			await store.unsetRole(on, context);
+			await until(held.ref.list, ({ rows }) => rows.length === 1, within("the thing taken", ctx));
+			assert.deepEqual(names(held.rows()), ["open"]);
+			await store.unsetRole({ workspace: team, party: ann.party }, context);
+			await until(held.ref.state, ({ kind }) => kind === "failed", within("no longer present", ctx));
 		});
 	});
 });
@@ -349,7 +386,7 @@ describe("the server's Selections", () => {
 });
 
 describe("the order a row carries", () => {
-	it("names in its place key only the workspaces its viewer is present in, by id where it isn't", async () => {
+	it("names in its place key the workspaces its viewer is present in, and tells of no other", async () => {
 		const team = await plain(pi, "Team");
 		const deploy = await plain(team, "Deploy");
 		const sub = await plain(deploy, "Sub");
@@ -358,10 +395,56 @@ describe("the order a row carries", () => {
 		await holding(ann.principal, { selection: ByPlace.name, workspace: deploy }, async (held) => {
 			const [row] = held.rows();
 			assert.equal(row?.name, "Fix");
-			// Team (above her) by its id, Deploy and Sub by their folded names.
-			assert.equal(row?.g, [team, foldName("Deploy"), foldName("Sub")].join("\u0001"));
-			assert.ok(!row?.g.includes("team"));
+			// Deploy and Sub by their folded names, Deploy's own id after its name: Team above it is hidden from her.
+			assert.equal(row?.g, [foldName("Deploy"), deploy, foldName("Sub")].join("\u0001"));
+			assert.ok(!row?.g.includes("team") && !row?.g.includes(team));
 			assert.deepEqual([row?.m1, row?.n1, row?.t], [false, 0, foldName("Fix")]);
+		});
+	});
+
+	it("tells of no hidden place above the one a row is in, a workspace's or a thing's, as the viewer comes and goes between them", async () => {
+		// Ann is present in Team and Desk; Outside between them and Vault below are Private, and she has a role on a session
+		// and a thing in Vault alone.
+		const team = await plain(pi, "Team");
+		const outside = await plain(team, "Outside");
+		const desk = await plain(outside, "Desk");
+		const vault = await plain(desk, "Vault");
+		for (const workspace of [outside, vault]) await store.setPrivate({ workspace, private: true }, context);
+		const run = await session(vault, "Run", 1);
+		const board = await store.make({ kind: Board.name, workspace: vault, name: "Board", input: {}, by: BY }, context);
+		const ann = await person("Ann", team, desk, run);
+		const role = { party: ann.party, role: "viewer", source: BY, by: BY } as const;
+		await store.setRole({ ...role, workspace: vault, thing: board }, context);
+		await holding(ann.principal, { selection: Placed.name, workspace: team }, async (held, ctx) => {
+			const hidden = [outside, vault];
+			/** Each row's order, checked to tell of no hidden place, nor its parent of one but its own. */
+			const orders = () =>
+				Object.fromEntries(
+					held.rows().map(({ name, parent, g, t }) => {
+						assert.deepEqual(
+							hidden.filter((id) => `${g} ${t}`.includes(id)),
+							[],
+							`${name}'s order tells of a hidden place`,
+						);
+						return [name, { parent, g: g.split("\u0001"), t: t.split("\u0001") }];
+					}),
+				);
+			const inDesk = ["team", "desk", desk];
+			const present = {
+				Desk: { parent: outside, g: ["team"], t: inDesk },
+				Board: { parent: vault, g: inDesk, t: [...inDesk, "board"] },
+				Run: { parent: vault, g: inDesk, t: [...inDesk, "run", run] },
+			};
+			assert.deepEqual(orders(), present);
+			await store.unsetRole({ workspace: desk, party: ann.party }, context);
+			await until(held.ref.list, ({ rows }) => rows.length === 2, within("out of Desk", ctx));
+			assert.deepEqual(orders(), {
+				Board: { parent: vault, g: ["team"], t: ["team", "board"] },
+				Run: { parent: vault, g: ["team"], t: ["team", "run", run] },
+			});
+			await store.setRole({ ...role, workspace: desk }, context);
+			await until(held.ref.list, ({ rows }) => rows.length === 3, within("back in Desk", ctx));
+			assert.deepEqual(orders(), present);
 		});
 	});
 

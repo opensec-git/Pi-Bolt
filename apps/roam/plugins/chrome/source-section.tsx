@@ -127,7 +127,7 @@ export function SourceSection({
 }) {
 	const { t } = useMessages(messages);
 	const others = useMemo(() => row.plugins.filter((name) => name !== shownFor), [row.plugins, shownFor]);
-	const info = usePluginInfo(others);
+	const info = usePluginInfo(row.plugins);
 	const running = row.running === null ? "" : shownVersion(row.running);
 	const wanted = row.wanted === null ? "" : shownVersion(row.wanted);
 	const update = row.update?.result;
@@ -370,7 +370,7 @@ export function sourceStateText(state: SourceState, label: string, t: ChromeWord
 		case "needs_pi_roam":
 			return t("sourceNeedsPiRoam", state.range, state.runs);
 		case "deps_changed":
-			return t("sourceDepsChanged", label);
+			return state.next === "apply" ? t("sourceDepsChanged", label) : t("sourceDepsChangedRestart", label);
 	}
 }
 

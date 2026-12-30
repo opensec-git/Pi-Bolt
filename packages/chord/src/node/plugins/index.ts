@@ -19,6 +19,7 @@ export {
 	type PluginChoice,
 	type PluginRoot,
 	type PluginsDiscovery,
+	packageHashOf,
 	type ShadowedPlugin,
 } from "./discover.ts";
 export { type BuiltScript, type EvaluateOptions, evaluateFacet, type HostPackages, pluginFile } from "./evaluate.ts";
@@ -35,6 +36,7 @@ export {
 	type PluginSource,
 } from "./install.ts";
 export {
+	type AcceptInstall,
 	type AppliedChanges,
 	type Built,
 	createPlugins,
@@ -47,6 +49,7 @@ export {
 	type RolloutStep,
 } from "./plugins.ts";
 export {
+	buildFailure,
 	createPluginRuntime,
 	PluginError,
 	type PluginRuntime,

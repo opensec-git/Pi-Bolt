@@ -4027,6 +4027,8 @@ interface ToolExecutionApi<TDetails extends JsonValue = JsonValue, C extends Jso
   readonly taskId: TaskId;
   readonly conversationId: ConversationId;
   readonly callId: string;
+  /** Who made the call: the model, or another tool through `executeTool()`. */
+  readonly caller: "model" | "tools";
   /** Why this run started after a park; undefined on a fresh call and in `cancel`. */
   readonly wake: WakeReason | undefined;
   /** What the call last parked with; undefined on a fresh call or after a park without one. */
@@ -4224,7 +4226,7 @@ The nested call's result does not go into its receipt, which stays
 its `NestedCallDoc` member and sets its
 slot's `summary` (`isError`, `durationMs`, `usage`, bounded error text). The
 stored result is exactly what `executeTool()` returns: it keeps no `output`,
-which only the model reads, so each result, an image or a `bash` tail, is stored
+which only the model reads, so each result, an image or a `bash` output, is stored
 once. The caller is
 never terminal before its owned nested calls, so the write always finds its
 documents open; a member that names another task throws. The
@@ -4395,8 +4397,9 @@ with an `invalid_structured_output` diagnostic, without the broken value: a
 schema tool's then has no `structuredOutput`, a schema-less tool's its output;
 a model-issued call, whose `structuredOutput` the model never sees, only loses
 it, and the break is reported through `HarnessOptions.onReport`. `structuredOutput` has no size bound;
-keeping it small is the tool's job, as `bash` keeps its retained tail and the
-spill path rather than the whole output. A model-issued call's result entry
+keeping it small is the tool's job, as `bash` bounds its value and
+gives the spill path. No program reads the value of a model's call, so a tool can
+check `api.caller` before costly work for it. A model-issued call's result entry
 does not store it, and the Harness does not build a schema-less one for it; a
 nested call's result does, until its caller settles. A
 tool that returns the text it streamed in its `structuredOutput` reads it with
@@ -4502,10 +4505,23 @@ the complete output to a file once it crosses byte or line thresholds; it keeps
 no bounded view of its own, so `output()` is the one place output is bounded,
 sanitized, and throttled. The `bash` tool pipes those chunks into `output()`,
 reports the spill path as a diagnostic, returns `structuredOutput: { output,
-truncated, fullOutputPath?, exitCode }` with the retained output, answers a
+truncated, fullOutputPath?, exitCode }`, answers a
 nonzero exit with an error result carrying an `exit_code` diagnostic, and
 throws on a timeout; either error result still carries the retained output and
 diagnostics.
+
+The limits on what the model reads would silently corrupt a value a program
+computes with: base64 cut to its last 50 KB has lost the file's header. So when
+the retained tail dropped something and another tool made the call,
+`structuredOutput.output` comes from the spill file, sanitized like the retained
+output: whole up to 1 MiB (or the tool's `maxBytes`, when higher), else the first
+and last half of that around `[... N bytes omitted ...]`; the bytes are the
+file's, before decoding and sanitizing. `truncated` says whether
+that value omits something, which the Harness's `truncated` diagnostic, about the
+retained output, does not. Only this value grows: the model's output and the
+progress commits keep the tool's limits. The retained tail stands when the model
+made the call, when the file cannot be read in full, and when `outputWindow` is
+`undefined` (below): the file holds the text before a wrapper's transform.
 
 An environment that moves output over a slow link, such as one on another host,
 need not move all of it. `api.outputWindow` names the tail a tail-retaining
@@ -4522,7 +4538,8 @@ same as if every byte had arrived; only the moments at which progress is
 sampled differ. The environment should deliver no faster than the pace, since
 progress commits sample no faster. A head-retaining call has no window. A
 wrapper that replaces `output` to transform text sets `outputWindow` to
-`undefined`, so no omitted text bypasses its transform.
+`undefined`, so no omitted text, and no complete output read back from the spill
+file, bypasses its transform.
 
 `exec` takes a string or an argv array. A string runs through the
 environment's shell. An array runs its first element directly with the rest as
@@ -6213,7 +6230,6 @@ type SummaryRequest = {
   model: ModelRef;
   thinkingLevel: ModelThinkingLevel;
   streamOptions: ConversationStreamOptions;
-  maxTokens: number;
   /** Newest entry of the context the range was selected from. */
   tail: EntryId;
   /** First entry kept verbatim; the summary's `head`. */
@@ -6306,9 +6322,8 @@ Phases:
   summarized entries and messages; the first decision wins. `{ kind: "decline" }` completes
   with `{}`, and `{ kind: "summary", summary }` is placed as below in the same commit. Without a
   decision, one commit moves to `summarize` with attempt 1, the agent's model
-  and thinking level, the settings' stream options, `maxTokens` = `min(floor(0.8 *
-  reserveTokens), model.maxTokens)` (the model's value only when positive), the
-  captured tail, and the cut as `firstKept`.
+  and thinking level, the settings' stream options, the captured tail, and the
+  cut as `firstKept`.
 - `summarize` derives the summarized messages again from the context at `tail`,
   which is immutable, and serializes them to text: `[User]: ...`,
   `[Assistant]: ...`, `[Assistant tool calls]: name(key=json, ...)`, and
@@ -6322,7 +6337,10 @@ Phases:
   `Additional focus: <instructions>` when the input has instructions. It uses the
   pinned thinking level as `reasoning`, the conversation's persisted provider
   `sessionId`, and the pinned stream options without `deferred`, with
-  `cacheRetention: "none"` and the pinned `maxTokens`. Providers such as Codex
+  `cacheRetention: "none"` and no `maxTokens`: the provider sizes the output
+  from the model's output limit and the request's context, as for a turn (a
+  share of `reserveTokens` left too little room for thinking at high levels;
+  a checkpoint stored with a `maxTokens` field is read without it). Providers such as Codex
   may suppress that identity when caching is disabled. Recovery resends the same
   request, until the task was cut off `restartLimit` times in a row (section 5.4). The response is classified in one commit
   that adds its usage to `pi.usage` (section 8.6):

@@ -64,7 +64,7 @@ export function repositoryFiles(
 		["README.md", readme(names)],
 		["biome.json", '{ "root": true, "extends": ["@earendil-works/pi-roam/biome.plugin.json"] }\n'],
 		["messages.ts", messages(maker)],
-		["package.json", packageJson(names.name, roam)],
+		["package.json", packageJson(names, roam)],
 		["plugin.json", manifest(names)],
 		["plugin.ts", pluginTs(names.name, maker)],
 		["tsconfig.json", TSCONFIG],
@@ -88,19 +88,17 @@ export function derivedTitle(name: string): string {
 	return words[0]!.toUpperCase() + words.slice(1);
 }
 
-/** The recipe's names, each replaced at once (a new name may hold an old one): the plugin's, its maker's, its facet's. */
+/** The recipe's names, each replaced at once (a new name may hold an old one): the plugin's and its maker's. */
 function renamed(text: string, name: string, maker: string): string {
 	const replacements: Readonly<Record<string, string>> = {
 		"acme.counter": name,
 		counterPlugin: maker,
-		// The page test's stand-in facet name: the manifest name, never the folder's (which may hold any character).
-		'name: "rc-counter"': `name: ${JSON.stringify(name)}`,
 	};
 	return text.replace(RECIPE_NAMES, (found) => replacements[found]!);
 }
 
 /** The recipe's names `renamed` replaces. */
-const RECIPE_NAMES = /acme\.counter|counterPlugin|name: "rc-counter"/g;
+const RECIPE_NAMES = /acme\.counter|counterPlugin/g;
 
 /** `README.md`: the title, the description, and the commands that build and test it. */
 function readme({ title, description }: NewPluginNames): string {
@@ -118,6 +116,9 @@ function readme({ title, description }: NewPluginNames): string {
 		"npm test",
 		"npm run test:page",
 		"```",
+		"",
+		"`npm run test:page` runs the view in a page of a real browser: it needs Chrome or Chromium (`CHROMIUM_BIN` names one it",
+		"doesn't find by itself).",
 		"",
 	].join("\n");
 }
@@ -194,18 +195,30 @@ const SCRIPTS = {
 	check: "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 	test: 'node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 "test/*.test.ts"',
 	"test:page":
-		'node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit "test/*.test.tsx"',
+		'node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit "test/*.test.tsx"',
 };
 
 /**
- * `package.json`: the plugin's name with `.` as `-` (the author scopes it before publishing), its contract exported,
- * `@earendil-works/pi-roam` a peer (`^` its version: `/v1` changes only by a `/v2`) and an exact dev dependency (a
- * release's tarball with its workspace packages as `overrides`), the tools Pi Roam is checked with.
+ * The npm keyword (and GitHub topic) that marks a package as a Pi Roam plugin: npm's search finds every one by
+ * `keywords:pi-roam-plugin`, GitHub's by `topic:pi-roam-plugin`. Its own, never the coding agent's `pi-package`: that
+ * gallery would offer a Roam plugin to the coding agent, which can't load it.
  */
-function packageJson(name: string, roam: PiRoamSource): string {
+export const PI_ROAM_KEYWORD = "pi-roam-plugin";
+
+/**
+ * `package.json`: the plugin's name with `.` as `-` (the author scopes it before publishing), the manifest's
+ * description, the keyword npm finds it by and a license (MIT, the author's to change), its contract exported,
+ * `@earendil-works/pi-roam` a peer (`^` its version: `/v1` changes only by a `/v2`) and an exact dev dependency (a
+ * release's tarball with its workspace packages as `overrides`), the tools Pi Roam is checked with. No `repository`:
+ * the new folder has no remote yet (step 8 of writing-plugins.md says to add it).
+ */
+function packageJson({ name, description }: NewPluginNames, roam: PiRoamSource): string {
 	const fields = {
 		name: name.replaceAll(".", "-"),
 		version: "0.1.0",
+		description,
+		keywords: [PI_ROAM_KEYWORD],
+		license: "MIT",
 		type: "module",
 		exports: { "./contract": "./contract.ts" },
 		engines: { node: NODE_ENGINE },

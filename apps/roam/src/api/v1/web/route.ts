@@ -13,8 +13,10 @@
 // writes both parts as given.
 
 import { useMemo, useSyncExternalStore } from "react";
+import { sameTarget } from "../../../things/target-key.ts";
 import { VIEW_ID_PATTERN } from "../index.ts";
 import type { GroupId, ModalRouteId, PersonId, ThingId, ViewId, WorkspaceId } from "../shared/ids.ts";
+import { isTextField } from "./key-dispatch.ts";
 import { type HistoryWindow, historyOf } from "./page-history.ts";
 import { sheetsOf } from "./sheet.ts";
 
@@ -505,6 +507,83 @@ export function startHistoryOf(window: HistoryWindow): void {
  */
 export function useScreenId(): string {
 	return useSyncExternalStore(subscribe, currentEntry);
+}
+
+const pressedSinceArrival = new WeakSet<Window>();
+
+/**
+ * Whether a view arriving late may take the focus, asked at the handoff itself. A pointer or key down reaching
+ * a control gives the focus to the person. Not typing into empty space before the field arrived, but Tab from
+ * there to a control counts. A click or key up finishing the press that navigated doesn't count, nor does the
+ * page moving the focus to a row. A selection, a focused field or a focused frame always stays the reader's.
+ */
+export function mayTakeFocus(): boolean {
+	if (pressedSinceArrival.has(window) || getSelection()?.isCollapsed === false) return false;
+	// The terminal focuses its field from a click on plain text, the editor is inside a shadow root, and a
+	// widget's presses never reach the page. None needs a press on a control the page saw.
+	for (let focused = document.activeElement; focused !== null; focused = focused.shadowRoot?.activeElement ?? null) {
+		if (focused.tagName === "IFRAME" || isTextField(focused)) return false;
+	}
+	return true;
+}
+
+/** At a plugin apply's end the page mounts anew: no control the person pressed survives the remount. */
+export function resetFocusOnRemount(): void {
+	pressedSinceArrival.delete(window);
+}
+
+/** A press inside a control counts too. The page and pane bodies take focus for scrolling, not as controls. */
+const CONTROLS = [
+	"a[href]",
+	"button",
+	"input",
+	"select",
+	"textarea",
+	"summary",
+	'[contenteditable]:not([contenteditable="false"])',
+	'[tabindex]:not([tabindex="-1"])',
+	'[role="menu"]',
+	'[role="menuitem"]',
+	'[role="button"]',
+].join(", ");
+
+/** For the page facet: follow the presses since the last move to a new screen or another target in place. */
+export function followFocus(): () => void {
+	const page = window;
+	const pressed = (event: Event) => {
+		if (pressedSinceArrival.has(page)) return;
+		// The DOM can send either event to the document itself. Tab moves focus even from an empty page.
+		if (
+			(event instanceof KeyboardEvent && event.key === "Tab") ||
+			(event.target instanceof Element && event.target.closest(CONTROLS) !== null)
+		)
+			pressedSinceArrival.add(page);
+	};
+	page.addEventListener("pointerdown", pressed, true);
+	page.addEventListener("keydown", pressed, true);
+	let screen = currentEntry();
+	let target = currentTarget();
+	const stop = subscribe(() => {
+		const next = currentEntry();
+		const to = currentTarget();
+		// Archive replaces the session with its parent, keeping the screen id. Resolving a link to the same
+		// target, a sheet opening or a modal route closing is not a new arrival.
+		if (next !== screen || (target && to ? !sameTarget(target, to) : target !== to)) pressedSinceArrival.delete(page);
+		screen = next;
+		target = to;
+	});
+	return () => {
+		stop();
+		page.removeEventListener("pointerdown", pressed, true);
+		page.removeEventListener("keydown", pressed, true);
+		pressedSinceArrival.delete(page);
+	};
+}
+
+/** The target before or after resolving an arrival address; none at home. */
+function currentTarget(): Target | undefined {
+	const route = routeOf(currentPage());
+	return route.kind === "target" || route.kind === "at" ? route.target : undefined;
 }
 
 const UNKNOWN = { kind: "unknown" } as const;

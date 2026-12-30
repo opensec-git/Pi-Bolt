@@ -4,14 +4,16 @@
 
 // First: a Node too old for Pi Roam ends here, before any other module runs.
 import "./minimum-node.ts";
-import { type ChildProcess, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { closeSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { type Context, BACKGROUND_CONTEXT as context, withAbortSignal } from "@earendil-works/chord/context";
+import { processLock } from "@earendil-works/chord/workers";
 import {
 	type ConfigFileReport,
 	configReportLines,
@@ -27,6 +29,7 @@ import type {
 	SwitchAnswer,
 } from "@earendil-works/pi-roam/v1/server";
 import { configSourceText } from "./api/v1/shared/config-layer.ts";
+import { hostNameOf } from "./api/v1/shared/host-name.ts";
 import { pluginNameProblem } from "./api/v1/shared/plugin.ts";
 import { modelCatalogOrigin } from "./api/v1/shared/providers.ts";
 import { ConfigReader, ConfigRefused, offlineReports, openConfig } from "./config/config-reader.ts";
@@ -45,6 +48,7 @@ import {
 	isPiName,
 	keepPickedPort,
 	openPiDirs,
+	openServerLog,
 	PICKED_PORT_FILE,
 	type PiDirs,
 	pis,
@@ -54,7 +58,9 @@ import {
 	UntrustedFolder,
 	undeclaredPort,
 } from "./files.ts";
-import { CHECKOUT, COMMAND, INSTALLED, PLUGINS, ROOT, SUPERVISOR, version, WORKER } from "./install.ts";
+import { type HandOver, startHelper } from "./hand-over.ts";
+import { build, CHECKOUT, COMMAND, INSTALLED, PLUGINS, ROOT, SUPERVISOR, version, WORKER } from "./install.ts";
+import { isListenHost, type ListenHost } from "./listen-hosts.ts";
 import {
 	ASK_MS,
 	applyNotDone,
@@ -69,6 +75,7 @@ import {
 	serverSocket,
 	supervisorSocket,
 } from "./local-socket.ts";
+import { type LoginPi, loginCommand, logoutCommand, radiusOf, radiusSignIn, throughProxy } from "./login-command.ts";
 import { migrateDataDir } from "./migrate/migrate.ts";
 import { type CommandRun, type NewCommandPi, pluginCheckCommand, pluginNewCommand } from "./plugin-kit/commands.ts";
 import { type PluginPolicy, PolicyRefused, pluginPolicyOf } from "./plugin-policy.ts";
@@ -80,9 +87,10 @@ import { changeCommand, installCommand, rowsCommand, type SourcePi } from "./sou
 import { watchStalls } from "./stall-watch.ts";
 import { commandStartCheck } from "./start-check.ts";
 import { lastStartFailure, START_FILE, type StartFailure, startFailureLines } from "./start-result.ts";
+import { terminalMenu } from "./terminal-menu.ts";
 
-const USAGE = `Usage: pi-roam [command] [--pi <name> | --dir <path>] [--port <n>] [--wait <s>] [--json]
-               [--from <folder> | --radius] [--device <id>]
+const USAGE = `Usage: pi-roam [command] [--pi <name> | --dir <path>] [--port <n>] [--host <address>] [--public-host <name>] [--wait <s>] [--replacing <pid>] [--json]
+               [--radius | --link | --from <folder>] [--device <id>]
 
 A Pi (--pi <name>; without it the Pi named "default") keeps its files where this system puts each kind: its config
 (pi.json, plugins/), its data, its log and its cache. On macOS its config is in ~/.config/pi/server/<name>, the rest
@@ -95,10 +103,18 @@ pi-roam paths says where. --dir keeps all of a Pi in one directory, its plugins 
 Commands:
   (none)     Start the Pi's server in the background unless it runs; print its port and, with a sign-in plugin, an
              owner link (also: start)
+  login      Get into the Pi, as often as you like; starts it unless it runs. Asks how, unless told. --radius: sign it in
+             to Radius and turn on remote access, so it opens from any browser: shows a code to approve, as a QR code
+             too, and a new one when it runs out. Signed in already, it asks whether to keep that account, which shows
+             the Pi's address, or to sign in again. --link: a fresh owner link, which opens on this machine, once, for
+             10 minutes
+  logout     Sign the running Pi out of Radius: its Radius models, tools, machines and remote access stop until the next
+             login. Browsers signed in to the Pi itself stay signed in
   server     Run the Pi's server in the foreground
-  status     Say whether the Pi's server runs: its port, pid, supervisor, data directory, version and start time
+  status     Say whether the Pi's server runs: its port, pid, supervisor, data directory, version, build and start time
   stop       Stop the Pi's server; returns once it is gone
-  restart    Stop, then start in the background
+  restart    Stop, then start this build in the background, listening as before unless --port, --host or --public-host
+             is given: then only as they say. Works from inside the Pi too, such as from its agent's shell
   apply      Build the plugins changed since the server started or last applied, and roll them out to it and its workers
   list       The Pis on this machine and their state
   paths      Where the Pi keeps its files: config, its plugin roots (its own first), data, state (its log), cache
@@ -148,9 +164,24 @@ Commands:
 Options:
   --pi <name>   The Pi of that name (lower case letters, digits, - and _); "default" is the default Pi
   --dir <path>  A Pi in any directory
-  --port <n>    The port for this start (also restore's), on 127.0.0.1 (0: a free one). Without it a Pi listens on its own port:
-                ${DEFAULT_PORT} for the default Pi, else a free one taken at its first start and kept
+  --port <n>    The port for this start and its restarts, until pi-roam stop or a restart with other flags (also
+                restore's; 0: a free one). Without it a Pi listens on its own port: ${DEFAULT_PORT} for the
+                default Pi, else a free one taken at its first start and kept
+  --host <address>
+                For this start and its restarts, until pi-roam stop or a restart with other flags (also restore's):
+                127.0.0.1 (the default) or 0.0.0.0, every IPv4 interface, for a reverse proxy on another machine or
+                outside a container (pi.json's "host" keeps it). On another address Pi
+                admits only its host names (Public address, --public-host) and treats them as https, unable to tell
+                whether TLS was used: the hop from the proxy is clear text (tokens included), so keep it on a private
+                network or a tunnel, and firewall the port to the proxy (anyone reaching it skips what the proxy checks)
+  --public-host <name>
+                For this start and its restarts, until pi-roam stop or a restart with other flags: one more host name Pi
+                admits (pi.example.com, a port if the proxy's isn't 443), so the first sign-in works through the proxy;
+                the start prints the owner link there too. Add it under Public address to keep it
   --wait <s>    For stop and restart: how long the server gets to stop before it is killed (at least 1; default 10)
+  --replacing <pid>
+                For restart: only while this process runs the Pi (its pid as pi-roam status says it), and never starting
+                a stopped one
   --json        For paths, list, plugin check, plugin list, plugin check-updates and plugin sources: print JSON
   --only        For plugin off|on: switch the named plugins alone, none that needs them or that they need
   --yes         For plugin install: install without asking
@@ -158,7 +189,8 @@ Options:
                 For plugin new: the plugin's name (acme.reading-list), what it does, its title (default from the name),
                 a local release to depend on
   --from <path> For restore: a backup folder on this computer
-  --radius      For restore: your Radius account
+  --radius      For login: through Radius. For restore: your Radius account
+  --link        For login: a link that opens on this machine
   --device <id> For restore: whose backup, when the folder holds several Pis'
   --dry-run     For migrate: convert and check a copy, change nothing
   --version     Print Pi Roam's version
@@ -190,6 +222,9 @@ const APPLY_MS = 5 * 60_000;
 
 /** How long a backup command may take: a listing reads the target, a restore pulls every session. */
 const RESTORE_MS = 10 * 60_000;
+
+/** How long a login's or logout's command may take: at most a request or two to Radius. */
+const LOGIN_MS = 60_000;
 
 /** Where a backup is, as the backup's commands take it (`plugins/backup/commands.ts`). */
 type From = { kind: "radius" } | { kind: "folder"; path: string; machine?: string };
@@ -226,6 +261,15 @@ const STATE_LABELS = {
 const PINNED_DIRS = "PI_ROAM_PI_DIRS";
 
 /**
+ * The variable `pi-roam restart` tells its helper what to restart in (JSON, `Restart`; `hand-over.ts`). The helper
+ * reads and removes it, so the server it starts never sees it.
+ */
+const HAND_OVER = "PI_ROAM_HAND_OVER";
+
+/** How long a restart's helper waits for the one before it: a stop and a start. */
+const RESTART_TURN_MS = 60_000;
+
+/**
  * What every command says on Windows first. Its words "Pi Roam on Windows is in progress" are in every refusal
  * of what Windows does not have yet (the ssh plugin's SSH hosts), so a search for them finds all of it. The built-in
  * key vault works there, its key protected only by the profile's access list (`WINDOWS_KEY_FILES` in the secrets
@@ -239,10 +283,14 @@ type Flags = {
 	readonly pi?: string;
 	readonly dir?: string;
 	readonly port?: string;
+	readonly host?: string;
+	readonly "public-host"?: string;
 	readonly wait?: string;
+	readonly replacing?: string;
 	readonly json?: boolean;
 	readonly from?: string;
 	readonly radius?: boolean;
+	readonly link?: boolean;
 	readonly device?: string;
 	readonly only?: boolean;
 	readonly yes?: boolean;
@@ -252,6 +300,9 @@ type Flags = {
 	readonly release?: string;
 	readonly "dry-run"?: boolean;
 };
+
+/** Where a start listens, as its flags say: `--port`, `--host`, `--public-host`, each only when given. */
+type StartListen = { readonly port?: number; readonly host?: ListenHost; readonly publicHost?: string };
 
 const { values, positionals } = commandLine();
 if (values.help === true) console.log(USAGE);
@@ -266,11 +317,15 @@ function commandLine() {
 				pi: { type: "string" },
 				dir: { type: "string" },
 				port: { type: "string" },
+				host: { type: "string" },
+				"public-host": { type: "string" },
 				wait: { type: "string" },
+				replacing: { type: "string" },
 				json: { type: "boolean" },
 				only: { type: "boolean" },
 				from: { type: "string" },
 				radius: { type: "boolean" },
+				link: { type: "boolean" },
 				device: { type: "string" },
 				yes: { type: "boolean" },
 				name: { type: "string" },
@@ -288,17 +343,41 @@ function commandLine() {
 	}
 }
 
+/**
+ * `text` (`--public-host`) as a browser sends it in `Host`, by the public address's rule (`hostNameOf`:
+ * `Pi.Example.com:08443` is `pi.example.com:8443`); `undefined` when it names no host name, or names loopback or no
+ * address in any spelling (`localhost`, `127.1`, `0`): judged on that form, so every spelling the parser makes one is
+ * caught.
+ */
+function publicHostOf(text: string): string | undefined {
+	const host = hostNameOf(text);
+	if (host === undefined) return undefined;
+	const name = host.replace(/:\d+$/, "");
+	// Loopback is the local admission's own: a host name for it would admit requests no longer local.
+	const loopback = name === "localhost" || name.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(name);
+	return loopback || name === "0.0.0.0" ? undefined : host;
+}
+
 /** Runs `command` (plain `pi-roam` is `start`) on the Pi `flags` names; a failure is one line and exit 1. */
 async function run([command = "start", ...rest]: readonly string[], flags: Flags): Promise<void> {
 	if (process.platform === "win32") console.error(WINDOWS_IN_PROGRESS);
 	// A trust boundary: the command line.
-	const starts = command === "start" || command === "server" || command === "restart" || command === "restore";
+	const starts = ["start", "server", "restart", "restore", "login"].includes(command);
 	// Only `plugin` takes words after the command (its verb and the verb's own), and `config` its `check`.
 	const configCheck = command === "config" && rest.length === 1 && rest[0] === "check";
 	if ((rest.length > 0 && command !== "plugin" && !configCheck) || (flags.pi !== undefined && flags.dir !== undefined))
 		usage();
 	if (flags.pi !== undefined && !isPiName(flags.pi)) usage();
 	if (flags.port !== undefined && !(starts && /^\d{1,5}$/.test(flags.port) && Number(flags.port) <= 65535)) usage();
+	if (flags.host !== undefined && !(starts && isListenHost(flags.host))) usage();
+	if (flags["public-host"] !== undefined && !starts) usage();
+	const publicHost = flags["public-host"] === undefined ? undefined : publicHostOf(flags["public-host"]);
+	if (flags["public-host"] !== undefined && publicHost === undefined) {
+		console.error(
+			`pi-roam: --public-host ${flags["public-host"]}: no host name a proxy forwards (pi.example.com[:port])`,
+		);
+		process.exit(2);
+	}
 	const stops = command === "stop" || command === "restart";
 	// At least 1 s: a shorter wait would give a healthy server's first answer no time, and kill it unasked.
 	if (flags.wait !== undefined && !(stops && /^\d{1,4}(\.\d+)?$/.test(flags.wait) && Number(flags.wait) >= 1)) usage();
@@ -311,22 +390,33 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 	const newFlags = [flags.name, flags.title, flags.description, flags.release].some((flag) => flag !== undefined);
 	if (newFlags && command !== "plugin") usage();
 	const restores = command === "restore";
-	const restoreFlags = flags.from !== undefined || flags.radius === true || flags.device !== undefined;
-	if ((restoreFlags && !restores) || (flags.from !== undefined && flags.radius === true)) usage();
+	const logsIn = command === "login";
+	if ((flags.from !== undefined || flags.device !== undefined) && !restores) usage();
+	if (flags.radius === true && !restores && !logsIn) usage();
+	if (flags.link === true && !logsIn) usage();
+	if (flags.radius === true && (flags.from !== undefined || flags.link === true)) usage();
 	const pinned = command === "server" ? pinnedDirs() : undefined;
 	// A supervisor's server is started on its pinned directories alone.
 	if (pinned !== undefined && (flags.pi !== undefined || flags.dir !== undefined)) usage();
 	const dirs = pinned ?? dirsOf(flags);
-	const port = flags.port === undefined ? undefined : Number(flags.port);
+	const listen: StartListen = {
+		...(flags.port === undefined ? {} : { port: Number(flags.port) }),
+		...(flags.host === undefined ? {} : { host: flags.host }),
+		...(publicHost === undefined ? {} : { publicHost }),
+	};
 	const waitMs = flags.wait === undefined ? STOP_MS : Number(flags.wait) * 1000;
+	if (flags.replacing !== undefined && !(command === "restart" && /^[1-9]\d{0,9}$/.test(flags.replacing))) usage();
+	const replacing = flags.replacing === undefined ? undefined : Number(flags.replacing);
 	try {
-		if (command === "server") await serve(dirs, port);
-		else if (command === "start") await start(dirs, port);
+		if (command === "server") await serve(dirs, listen);
+		else if (command === "start") await start(dirs, listen, flags);
+		else if (command === "login") await login(dirs, listen, flags);
+		else if (command === "logout") await logout(dirs, flags);
 		else if (command === "restart") {
-			await startable(dirs);
-			await stop(dirs.data, waitMs);
-			await start(dirs, port);
-		} else if (command === "stop") await stop(dirs.data, waitMs);
+			const handed = handedRestart();
+			if (handed === undefined) await restart(dirs, listen, waitMs, replacing, flags);
+			else await restartHere(handed);
+		} else if (command === "stop") console.log(await stop(dirs.data, waitMs));
 		else if (command === "status") await status(dirs);
 		else if (command === "apply") await apply(dirs.data);
 		else if (command === "list") await list(flags.json === true);
@@ -336,7 +426,7 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		else if (command === "migrate") await migrate(dirs.data, flags["dry-run"] === true);
 		else if (command === "restore") {
 			if (flags.from !== undefined) await requireMissingOrEmpty(dirs.data);
-			await restore(dirs, port, fromFlags(flags), flags.device);
+			await restore(dirs, listen, flags);
 		} else usage();
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
@@ -426,20 +516,26 @@ function pinnedDirs(): PiDirs | undefined {
 	delete process.env[PINNED_DIRS];
 	if (text === undefined) return undefined;
 	// A trust boundary: the environment (set by this command's background start).
-	const dirs = JSON.parse(text) as { readonly [kind in keyof PiDirs]?: unknown };
+	const dirs = JSON.parse(text) as unknown;
+	if (isPiDirs(dirs)) return dirs;
+	throw new Error(`pi-roam: ${PINNED_DIRS} names no directories of a Pi`);
+}
+
+/** Whether `value`, read from the environment, is the directories of a Pi, each an absolute path. */
+function isPiDirs(value: unknown): value is PiDirs {
+	const dirs = (typeof value === "object" && value !== null ? value : {}) as {
+		readonly [kind in keyof PiDirs]?: unknown;
+	};
 	const kinds: readonly FileKind[] = ["config", "data", "state", "cache"];
 	const absolute = (path: unknown): boolean => typeof path === "string" && isAbsolute(path);
-	if (kinds.every((kind) => absolute(dirs[kind])) && Array.isArray(dirs.plugins) && dirs.plugins.every(absolute)) {
-		return dirs as PiDirs;
-	}
-	throw new Error(`pi-roam: ${PINNED_DIRS} names no directories of a Pi`);
+	return kinds.every((kind) => absolute(dirs[kind])) && Array.isArray(dirs.plugins) && dirs.plugins.every(absolute);
 }
 
 /**
  * Runs the server in the foreground until a signal or the owner's stop closes it (exit 0), or its store fails (exit
  * 1: a supervisor starts it again).
  */
-async function serve(resolved: PiDirs, port: number | undefined): Promise<void> {
+async function serve(resolved: PiDirs, listen: StartListen): Promise<void> {
 	const started = Promise.withResolvers<RunningServer>();
 	const end = (code: number): void =>
 		void started.promise
@@ -457,15 +553,15 @@ async function serve(resolved: PiDirs, port: number | undefined): Promise<void> 
 	const supervised = process.send !== undefined;
 	let server: RunningServer;
 	try {
-		server = await startedServer(resolved, port, supervised, end);
+		server = await startedServer(resolved, listen, supervised, end);
 	} catch (error) {
 		return refused(error);
 	}
 	started.resolve(server);
 	watchStalls((ms) => reportError("pi-roam", `the event loop was blocked for ${(ms / 1000).toFixed(1)} s`, context));
 	// A supervisor hears that the server listens; its log gets no owner link (`pi-roam` prints a fresh one).
-	const link = supervised ? "" : await opening(server.dataDir);
-	console.log(`Pi Roam on ${server.dataDir}, port ${server.port}${link}`);
+	const link = supervised ? "" : await opening(server.dataDir, listen.publicHost);
+	console.log(`Pi Roam on ${server.dataDir}, port ${server.port}${everyInterface(server.host)}${link}`);
 	process.send?.({ kind: "listening", port: server.port });
 }
 
@@ -475,7 +571,7 @@ async function serve(resolved: PiDirs, port: number | undefined): Promise<void> 
  */
 async function startedServer(
 	resolved: PiDirs,
-	port: number | undefined,
+	listen: StartListen,
 	supervised: boolean,
 	end: (code: number) => void,
 ): Promise<RunningServer> {
@@ -486,7 +582,7 @@ async function startedServer(
 	let listenOn: { readonly port: number; readonly keep: boolean };
 	let policy: PluginPolicy;
 	try {
-		listenOn = await portOf(port, config.boot.layers.pi, dirs.data);
+		listenOn = await portOf(listen.port, config.boot.layers.pi, dirs.data);
 		// The device policy over plugins, compiled once from the state the start read: it holds for the server's life.
 		policy = await pluginPolicyOf(config.boot, config.reader.adminPlaces, homedir(), context);
 	} catch (error) {
@@ -506,8 +602,11 @@ async function startedServer(
 			// A checkout's bases are recorded for an apply's answer (this script is the server's own code); a release's not.
 			bases: INSTALLED ? { kind: "installed" } : { kind: "recorded", bootstrap: import.meta.filename },
 			port: listenOn.port,
+			host: listen.host ?? (config.boot.layers.pi.kind === "read" ? config.boot.layers.pi.value.host : undefined),
+			...(listen.publicHost === undefined ? {} : { publicHosts: [listen.publicHost] }),
 			...(listenOn.keep ? { keepPort: (picked: number) => keepPickedPort(dirs.data, picked) } : {}),
 			version: version(),
+			build: build(),
 			worker: WORKER,
 			onStop: (why) => end(exitCodeOf(why)),
 			supervised,
@@ -630,12 +729,246 @@ function exitCodeOf(end: ServerEnd): number {
 
 /**
  * Starts the server of the Pi with the directories `resolved` in the background under its supervisor unless it runs,
- * and prints its port and an owner link.
+ * and prints its port, an owner link and, on a terminal, the command that makes the next one.
  */
-async function start(resolved: PiDirs, port: number | undefined): Promise<void> {
-	const { dataDir, running } = await startedOn(resolved, port);
-	console.log(`Pi Roam on ${dataDir}, port ${running.port}${await opening(dataDir)}`);
-	failingLine(running, resolved.state);
+async function start(resolved: PiDirs, listen: StartListen, flags: Flags): Promise<void> {
+	const { dataDir, running } = await startedOn(resolved, listen);
+	await sayRunning(dataDir, running, resolved.state, listen.publicHost, flags);
+}
+
+/**
+ * Prints where the server on `dataDir` listens, an owner link (with `publicHost` there too), what fails on it, and, on
+ * a terminal, the command that makes the next link.
+ */
+async function sayRunning(
+	dataDir: string,
+	running: Running,
+	stateDir: string,
+	publicHost: string | undefined,
+	flags: Flags,
+): Promise<void> {
+	const link = await opening(dataDir, publicHost);
+	console.log(`Pi Roam on ${dataDir}, port ${running.port}${everyInterface(running.host)}${link}`);
+	failingLine(running, stateDir);
+	// For a person alone: a program reads the line above.
+	if (process.stdout.isTTY) console.log(`A new link, or a way in from any browser: pi-roam login${whichPi(flags)}`);
+}
+
+/** What a restart's helper restarts. */
+type Restart = {
+	readonly dirs: PiDirs;
+	readonly listen: StartListen;
+	/** How long the old server gets to stop. */
+	readonly waitMs: number;
+	/** The processes that ran the Pi as the restart was asked (`holdersOf`): the only ones it replaces. */
+	readonly target: readonly number[];
+};
+
+/**
+ * `pi-roam restart`: replaces the running server, of whatever build, by this one's, through a helper of its own
+ * (`hand-over.ts`), and prints what a start prints. With no listen flag it listens as it did (`listenBefore`). A Pi that
+ * does not run is started, unless `replacing` names the server to replace. Refused, the server running on, where the
+ * start would not start (`startable`), where nothing says who runs the Pi, or where `replacing` runs it no more.
+ *
+ * It follows the Pi, not the helper alone: the steps of a long start are said, and a helper no one reaps (a container
+ * without an init) is not waited for forever. Another restart may have come first: its server is as good when it is this
+ * build's and listens as asked, else that is the error.
+ */
+async function restart(
+	resolved: PiDirs,
+	listen: StartListen,
+	waitMs: number,
+	replacing: number | undefined,
+	flags: Flags,
+): Promise<void> {
+	await startable(resolved);
+	const dataDir = await existingDataDir(resolved.data);
+	const holders = dataDir === undefined ? [] : await holdersOf(dataDir);
+	if (holders === null) throw new Error(`pi-roam: not restarted: what runs the Pi on ${dataDir} does not answer`);
+	if (replacing !== undefined && !holders.includes(replacing))
+		throw new Error(`pi-roam: not restarted: process ${replacing} does not run the Pi any more`);
+	if (dataDir === undefined || holders.length === 0) {
+		console.log("not running");
+		return start(resolved, listen, flags);
+	}
+	const asked = Object.keys(listen).length > 0 ? listen : listenBefore(await supervisorOn(dataDir));
+	const target = replacing === undefined ? holders : [replacing];
+	const helper = await handOver(dataDir, { dirs: resolved, listen: asked, waitMs, target });
+	// The helper's stop, the wait for its kill, and the time its own process takes to start.
+	const deadline = Date.now() + waitMs + STOP_MS + START_MS;
+	for (;;) {
+		const now = await holdersOf(dataDir);
+		if (now !== null && !sharesOne(now, target)) break;
+		if (!alive(helper) || Date.now() > deadline)
+			throw new Error(`pi-roam: not restarted: the old server did not stop; see ${serverLog(resolved.state)}`);
+		await sleep(50);
+	}
+	const running = await untilRunning({ ...resolved, data: dataDir }, () => alive(helper));
+	const other = (what: string): Error => new Error(`pi-roam: another start came first: the Pi runs ${what}`);
+	if (running.build !== build()) throw other(`build ${running.build ?? running.version}, not ${build() ?? version()}`);
+	const differs = listenDiffers(asked, running);
+	if (differs !== undefined) throw other(differs);
+	// A start says the port it found; a restart was asked to listen there (0: on any).
+	if (asked.port !== undefined && asked.port !== 0 && asked.port !== running.port)
+		throw other(`on port ${running.port}, not ${asked.port}`);
+	await sayRunning(dataDir, running, resolved.state, asked.publicHost, flags);
+}
+
+/**
+ * The processes that run the Pi on `dataDir`: its supervisor and its server (a hung one as its supervisor names it),
+ * either alone when the other is gone; none, or `null` when what holds its sockets does not say who it is.
+ */
+async function holdersOf(dataDir: string): Promise<readonly number[] | null> {
+	const supervisor = await supervisorOn(dataDir);
+	const server = await serverOn(dataDir);
+	const pids = [
+		...(supervisor.kind === "supervising" ? [supervisor.pid] : []),
+		...(supervisor.kind === "supervising" && supervisor.server !== null ? [supervisor.server] : []),
+		...(server.kind === "running" || server.kind === "starting" ? [server.pid] : []),
+	];
+	return pids.length === 0 && (supervisor.kind !== "none" || server.kind !== "none") ? null : pids;
+}
+
+/** Whether one process is in both: the same run of the Pi, also once its server crashed or lost its supervisor. */
+function sharesOne(now: readonly number[], target: readonly number[]): boolean {
+	return now.some((pid) => target.includes(pid));
+}
+
+/**
+ * How the server `supervisor` runs was told to listen, by the flags of its start; nothing where no supervisor runs or an
+ * earlier build's doesn't say.
+ */
+function listenBefore(supervisor: Supervising | NoAnswer): StartListen {
+	if (supervisor.kind !== "supervising" || supervisor.command === undefined) return {};
+	// `COMMAND` holds paths and Node's flags, never this word alone (`startedOn` puts the start's flags after it).
+	const args = supervisor.command.slice(supervisor.command.indexOf("server") + 1);
+	// Not strict: a flag a later build added is no reason to refuse a restart onto this one.
+	const {
+		port,
+		host,
+		"public-host": publicHost,
+	} = parseArgs({
+		args,
+		options: { port: { type: "string" }, host: { type: "string" }, "public-host": { type: "string" } },
+		strict: false,
+	}).values;
+	return {
+		...(typeof port === "string" ? { port: Number(port) } : {}),
+		...(isListenHost(host) ? { host } : {}),
+		...(typeof publicHost === "string" ? { publicHost } : {}),
+	};
+}
+
+/**
+ * Starts the helper that does `restart`, this build's `pi-roam restart`: through the supervisor on `dataDir`, so nothing
+ * the command runs in ends it, else by itself: an earlier build's supervisor doesn't know the request, one that goes away
+ * or hangs doesn't answer. A second helper of one restart does no harm: the first replaces its target. Its pid.
+ */
+async function handOver(dataDir: string, restart: Restart): Promise<number> {
+	const helper: HandOver = {
+		command: [process.execPath, ...COMMAND, "restart"],
+		env: { ...process.env, [HAND_OVER]: JSON.stringify(restart) },
+		cwd: process.cwd(),
+	};
+	const reply = await askSupervisor(dataDir, { kind: "hand-over", helper }, ASK_MS);
+	if (reply.kind === "answered" && reply.answer.kind === "handed-over") return reply.answer.pid;
+	const out = await openServerLog(restart.dirs.state);
+	try {
+		return await startHelper(helper, out);
+	} finally {
+		closeSync(out);
+	}
+}
+
+/** What this process is the helper of (`HAND_OVER`), removed from the environment; `undefined` when it is none. */
+function handedRestart(): Restart | undefined {
+	const text = process.env[HAND_OVER];
+	delete process.env[HAND_OVER];
+	if (text === undefined) return undefined;
+	// A trust boundary: the environment. `pi-roam restart` sets it whole; the paths, which are opened, are checked.
+	const restart = JSON.parse(text) as { readonly dirs?: unknown };
+	if (isPiDirs(restart.dirs)) return restart as Restart;
+	throw new Error(`pi-roam: ${HAND_OVER} names no restart`);
+}
+
+/**
+ * The helper's work: stops its target and starts this build; what it prints goes to the server's log. One helper of a Pi
+ * at a time, and only its own target: of two restarts asked at once the second finds the first's server and leaves it,
+ * and a Pi stopped meanwhile stays stopped.
+ */
+async function restartHere({ dirs, listen, waitMs, target }: Restart): Promise<void> {
+	const dataDir = (await existingDataDir(dirs.data)) ?? dirs.data;
+	const turn = withAbortSignal(AbortSignal.timeout(RESTART_TURN_MS), context);
+	const lock = await processLock(`pi-roam-restart:${dataDir}`, turn);
+	try {
+		const now = await holdersOf(dataDir);
+		if (now === null || !sharesOne(now, target)) {
+			console.log("pi-roam: restart: nothing done: its server is gone or does not answer");
+			return;
+		}
+		console.log(`pi-roam: restart: the old server: ${await stop(dataDir, waitMs)}`);
+		await startedOn(dirs, listen);
+	} finally {
+		await lock.release();
+	}
+}
+
+/** Whether the process `pid` runs. */
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** The flags naming the Pi `flags` name, as a person types them after a command; empty for the default Pi. */
+function whichPi({ pi, dir }: Flags): string {
+	return pi !== undefined ? ` --pi ${pi}` : dir !== undefined ? ` --dir ${JSON.stringify(dir)}` : "";
+}
+
+/**
+ * `pi-roam login`: starts the Pi with the directories `resolved` unless it runs, then gets the person into it as
+ * `flags` say (`login-command.ts`).
+ */
+async function login(resolved: PiDirs, listen: StartListen, flags: Flags): Promise<void> {
+	const { dataDir } = await startedOn(resolved, listen);
+	const way = flags.radius === true ? "radius" : flags.link === true ? "link" : undefined;
+	await loginCommand(way, { ...loginPi(dataDir, flags), publicHost: listen.publicHost });
+}
+
+/** `pi-roam logout`: signs the running Pi with the directories `dirs` out of Radius; a stopped one is not started for it. */
+async function logout(dirs: PiDirs, flags: Flags): Promise<void> {
+	const dataDir = await existingDataDir(dirs.data);
+	const server = dataDir === undefined ? NONE : await serverOn(dataDir);
+	if (dataDir === undefined || server.kind === "none")
+		throw new Error("pi-roam: not running: start it to sign it out of Radius");
+	if (server.kind === "silent") throw new Error(`pi-roam: the server on ${dataDir} does not answer`);
+	await logoutCommand(loginPi(dataDir, flags));
+}
+
+/** `pi-roam login`'s question on this terminal; leaving it ends the command as Ctrl-C would. */
+async function pick(question: string, options: readonly string[]): Promise<number> {
+	return (await terminalMenu(question, options, process.stdin, process.stdout)) ?? process.exit(130);
+}
+
+/** How a sign-in reaches the server on `dataDir`, the Pi `flags` name, and the person at this terminal. */
+function loginPi(dataDir: string, flags: Flags): LoginPi {
+	return {
+		which: whichPi(flags),
+		publicHost: undefined,
+		run: (name, args) => commandIfThere(dataDir, name, args, LOGIN_MS),
+		choose: process.stdin.isTTY && process.stdout.isTTY ? pick : undefined,
+		say: (line) => console.log(line),
+		columns: process.stdout.isTTY && process.env.TERM !== "dumb" ? process.stdout.columns : undefined,
+		sleep: (ms) => sleep(ms),
+	};
+}
+
+/** What the start line says after the port of a server listening on `host`: nothing on loopback. */
+function everyInterface(host: ListenHost): string {
+	return host === "0.0.0.0" ? " on every IPv4 interface (0.0.0.0)" : "";
 }
 
 /** Prints which plugins fail now on `running`'s server or page, and where to see why; nothing while none does. */
@@ -647,46 +980,72 @@ function failingLine(running: Running, stateDir: string): void {
 /** The server of the Pi with the directories `resolved`, started in the background under its supervisor unless it runs. */
 async function startedOn(
 	resolved: PiDirs,
-	port: number | undefined,
+	listen: StartListen,
 ): Promise<{ readonly dataDir: string; readonly running: Running }> {
 	// Its plugin roots aren't checked here: the server's start checks those its device policy loads.
 	const dirs = await openPiDirs(resolved, []);
 	const dataDir = dirs.data;
-	let supervisor: ChildProcess | undefined;
+	let supervised = false;
 	const server = await serverOn(dataDir);
 	if (server.kind === "silent") throw new Error(`pi-roam: the server on ${dataDir} does not answer`);
 	if (server.kind === "unproven") throw new Error(unprovenHolder(serverSocket(dataDir)));
 	if (server.kind === "none" && (await supervisorOn(dataDir)).kind === "none") {
-		const command = [...COMMAND, "server", ...(port === undefined ? [] : ["--port", String(port)])];
-		supervisor = spawn(process.execPath, [...SUPERVISOR, dataDir, dirs.state, ...command], {
+		const command = [
+			...COMMAND,
+			"server",
+			...(listen.port === undefined ? [] : ["--port", String(listen.port)]),
+			...(listen.host === undefined ? [] : ["--host", listen.host]),
+			...(listen.publicHost === undefined ? [] : ["--public-host", listen.publicHost]),
+		];
+		const supervisor = spawn(process.execPath, [...SUPERVISOR, dataDir, dirs.state, ...command], {
 			env: { ...process.env, [PINNED_DIRS]: JSON.stringify(dirs) },
 			detached: true,
 			stdio: "ignore",
 			windowsHide: true,
 		});
+		supervised = true;
+		supervisor.once("exit", () => {
+			supervised = false;
+		});
 		supervisor.unref();
 	}
-	return { dataDir, running: await untilRunning(dirs, supervisor) };
+	const running = await untilRunning(dirs, () => supervised);
+	const differs = listenDiffers(listen, running);
+	if (differs !== undefined) throw new Error(`pi-roam: the Pi on ${dataDir} runs already ${differs}`);
+	return { dataDir, running };
+}
+
+/**
+ * How the server `running` (perhaps started before, by another command or with other flags) differs from what this
+ * start's `--host` and `--public-host` ask, said with the way to get it; `undefined` when it does as asked. A `--port`
+ * the running server doesn't have is no difference: the start line says the port it has.
+ */
+function listenDiffers(listen: StartListen, running: Running): string | undefined {
+	const restart = "pi-roam restart with them to change it";
+	if (listen.host !== undefined && listen.host !== running.host)
+		return `on ${running.host}, not --host ${listen.host}: ${restart}`;
+	if (listen.publicHost !== undefined && !running.publicHosts.includes(listen.publicHost))
+		return `without --public-host ${listen.publicHost}: ${restart}`;
+	return undefined;
 }
 
 /**
  * The server of the Pi with the directories `dirs` once it runs, each new step of its start printed. Fails at once when
- * nothing holds the data directory's sockets while no supervisor of this command's can still take them: none was
- * spawned, or it exited, saying why from the failure it kept (`start.json`: each problem's file, place and reason), else
- * that it exited. A supervisor of another `pi-roam` started at the same moment may hold them instead of ours: that one
- * is waited for. A server answering `starting` is waited for; 30 s without an answer (`START_MS`) ends the wait saying
- * it is still starting, never that it failed. Each error names the log.
+ * nothing holds the data directory's sockets while nothing of this command's can still take them (`starting`: the
+ * supervisor it spawned, or a restart's helper, still runs), saying why from the failure the supervisor kept
+ * (`start.json`: each problem's file, place and reason), else that it exited. A supervisor of another `pi-roam` started
+ * at the same moment may hold them instead of ours: that one is waited for. A server answering `starting` is waited for;
+ * 30 s without an answer (`START_MS`) ends the wait saying it is still starting, never that it failed. Each error names
+ * the log.
  */
-async function untilRunning(dirs: PiDirs, spawned: ChildProcess | undefined): Promise<Running> {
-	let exited = spawned === undefined;
-	spawned?.once("exit", () => {
-		exited = true;
-	});
+async function untilRunning(dirs: PiDirs, starting: () => boolean): Promise<Running> {
 	const dataDir = dirs.data;
 	const log = serverLog(dirs.state);
 	let answered = Date.now();
 	let step: string | undefined;
 	for (;;) {
+		// Read before the ask: what ended after it may have left a server the ask missed.
+		const exited = !starting();
 		const server = await serverOn(dataDir);
 		if (server.kind === "running") return server;
 		if (server.kind === "starting") {
@@ -723,26 +1082,27 @@ function stillStarting(log: string): string {
  * Stops the server and its supervisor: the supervisor is asked (it stops its server and starts none again), a server
  * without one is asked itself; whatever is still there after `waitMs` is killed, by the pids its holders answer then.
  * Every ask before the kill shares that one deadline. A server that does not answer and has no supervisor is not
- * stopped: nothing names its process. Returns once both are gone.
+ * stopped: nothing names its process. Returns once both are gone: what it did, as `pi-roam stop` prints it.
+ *
+ * On Windows a running server is asked itself under a supervisor too: the supervisor could only end it at once (every
+ * signal is `TerminateProcess` there), and a server that stopped by itself (exit 0) ends its supervisor.
  */
-async function stop(path: string, waitMs: number): Promise<void> {
+async function stop(path: string, waitMs: number): Promise<"not running" | "stopped" | "killed"> {
 	const dataDir = await existingDataDir(path);
 	const deadline = Date.now() + waitMs;
 	const server = dataDir === undefined ? NONE : await serverOn(dataDir, untilDeadline(deadline));
 	const supervisor = dataDir === undefined ? NONE : await supervisorOn(dataDir, untilDeadline(deadline));
 	if (dataDir === undefined || (server.kind === "none" && supervisor.kind === "none")) {
-		console.log("not running");
-		return;
+		return "not running";
 	}
-	if (supervisor.kind === "supervising") await askSupervisor(dataDir, { kind: "stop" }, untilDeadline(deadline));
+	const itself = process.platform === "win32" && server.kind === "running";
+	if (supervisor.kind === "supervising" && !itself)
+		await askSupervisor(dataDir, { kind: "stop" }, untilDeadline(deadline));
 	else if (server.kind !== "silent") await askStop(dataDir, deadline);
-	if (await gone(dataDir, deadline)) {
-		console.log("stopped");
-		return;
-	}
+	if (await gone(dataDir, deadline)) return "stopped";
 	await kill(dataDir);
 	if (!(await gone(dataDir, Date.now() + STOP_MS))) throw new Error(`pi-roam: the server on ${dataDir} did not stop`);
-	console.log("killed");
+	return "killed";
 }
 
 /**
@@ -822,10 +1182,13 @@ async function status(dirs: PiDirs): Promise<void> {
 	const rows = [
 		["data directory", dataDir],
 		["port", server.port],
+		["listens on", server.host === "0.0.0.0" ? "0.0.0.0 (every IPv4 interface)" : server.host],
+		...(server.publicHosts.length === 0 ? [] : [["start's hosts", server.publicHosts.join(" ")]]),
 		["pid", server.pid],
 		...(supervisor.kind === "supervising" ? [["supervisor", supervisor.pid]] : []),
 		["workers", server.workers.length === 0 ? "none" : server.workers.join(" ")],
 		["version", server.version],
+		...(server.build === null ? [] : [["build", server.build]]),
 		["started", new Date(server.startedAt).toISOString()],
 		...(server.failedStarts.length === 0 ? [] : [["failed starts", failedText(server.failedStarts)]]),
 		...(server.failing.length === 0
@@ -1167,18 +1530,15 @@ function fromFlags(flags: Flags): From | undefined {
  * Radius account, this Pi signed in to Radius first when it isn't, or a folder on a machine), then whose (`device`,
  * else the only one, else asked). The server restarts into the restored Pi; its port and owner link are printed.
  */
-async function restore(
-	resolved: PiDirs,
-	port: number | undefined,
-	given: From | undefined,
-	device: string | undefined,
-): Promise<void> {
-	const { dataDir, running } = await startedOn(resolved, port);
+async function restore(resolved: PiDirs, listen: StartListen, flags: Flags): Promise<void> {
+	const { device } = flags;
+	const { dataDir, running } = await startedOn(resolved, listen);
 	console.log(`pi-roam: a new Pi on port ${running.port}`);
 	const prompts = answers();
 	try {
-		const from = given ?? (await whereFrom(dataDir, prompts));
-		if (from.kind === "radius") await radiusSignIn(dataDir);
+		const pi = loginPi(dataDir, flags);
+		const from = fromFlags(flags) ?? (await whereFrom(dataDir, pi, prompts));
+		if (from.kind === "radius") await radiusFor(pi);
 		const listed = await commandOn(dataDir, "backup-list", { from });
 		const backups = backupsOf(listed);
 		if (backups.length === 0) throw new Error("pi-roam: there is no Pi's backup there");
@@ -1193,12 +1553,13 @@ async function restore(
 		prompts.close();
 	}
 	const restarted = await untilRestarted({ ...resolved, data: dataDir }, running.startedAt);
-	console.log(`Pi Roam on ${dataDir}, port ${restarted.port}${await opening(dataDir)}`);
+	const link = await opening(dataDir, listen.publicHost);
+	console.log(`Pi Roam on ${dataDir}, port ${restarted.port}${everyInterface(restarted.host)}${link}`);
 	failingLine(restarted, resolved.state);
 }
 
 /** Where the backup is, as the person answers: a folder on this computer, the owner's Radius account, or a machine. */
-async function whereFrom(dataDir: string, prompts: Answers): Promise<From> {
+async function whereFrom(dataDir: string, pi: LoginPi, prompts: Answers): Promise<From> {
 	const where = await choose(prompts, "Restore from", [
 		"a folder on this computer",
 		"your Radius account",
@@ -1206,7 +1567,7 @@ async function whereFrom(dataDir: string, prompts: Answers): Promise<From> {
 	]);
 	if (where === 0) return { kind: "folder", path: resolve(await prompts.ask("Folder: ")) };
 	if (where === 1) return RADIUS;
-	const machine = await machineOf(dataDir, prompts);
+	const machine = await machineOf(dataDir, pi, prompts);
 	// A path on that machine: taken as written (this computer's working directory means nothing there).
 	return { kind: "folder", machine, path: await prompts.ask("Folder on it (its full path): ") };
 }
@@ -1216,12 +1577,12 @@ async function whereFrom(dataDir: string, prompts: Answers): Promise<From> {
  * none (the owner's Radius machines come to it then). Connecting another one is the new Pi's page's (an SSH host's
  * make form tests and installs it): the command prints the owner link, waits for Enter and lists them again.
  */
-async function machineOf(dataDir: string, prompts: Answers): Promise<string> {
-	if (!(await radiusSignedIn(dataDir))) {
+async function machineOf(dataDir: string, pi: LoginPi, prompts: Answers): Promise<string> {
+	if ((await radiusOf(pi)).signedIn === null) {
 		const yes = await prompts.ask("Sign this Pi in to Radius, to use your Radius machines? [Y/n] ");
 		if (yes.toLowerCase() !== "n") {
 			const before = machinesOf(await commandOn(dataDir, "backup-machines")).length;
-			await radiusSignIn(dataDir);
+			await radiusFor(pi);
 			await radiusMachines(dataDir, before);
 		}
 	}
@@ -1253,14 +1614,24 @@ function machinesOf(answer: unknown): readonly { readonly machine: string; reado
 
 /** Command `name` of the server on `dataDir` with `args`: its answer; fails when it has none. */
 async function commandOn(dataDir: string, name: string, args?: JsonValue): Promise<unknown> {
-	const reply = await askServer(
-		dataDir,
-		{ kind: "command", name, ...(args === undefined ? {} : { args }) },
-		RESTORE_MS,
-	);
+	const answer = await commandIfThere(dataDir, name, args, RESTORE_MS);
+	if (answer === undefined) throw new Error(`pi-roam: the Pi has no ${name} command`);
+	return answer;
+}
+
+/** As `commandOn`, answered within `ms`, but `undefined` while no plugin offers the command. */
+async function commandIfThere(
+	dataDir: string,
+	name: string,
+	args: JsonValue | undefined,
+	ms: number,
+): Promise<unknown> {
+	const reply = await askServer(dataDir, { kind: "command", name, ...(args === undefined ? {} : { args }) }, ms);
 	if (reply.kind === "answered" && reply.answer.kind === "answer") return reply.answer.value;
-	if (reply.kind === "answered" && reply.answer.kind === "unknown")
-		throw new Error(`pi-roam: the Pi has no ${name} command`);
+	if (reply.kind === "answered" && reply.answer.kind === "unknown") return undefined;
+	// The command's own refusal, as text (`local-socket.ts` answers the error's `String`).
+	if (reply.kind === "answered" && reply.answer.kind === "failed")
+		throw new Error(`pi-roam: ${reply.answer.error.replace(/^\w*Error: (pi-roam: )?/, "")}`);
 	throw new Error(`pi-roam: ${name} on ${dataDir}: ${described(reply)}`);
 }
 
@@ -1298,32 +1669,12 @@ function refusedIn(answer: unknown): void {
 	if (refused.kind === "refused") throw new Error(`pi-roam: ${refused.text}`);
 }
 
-/**
- * Signs the Pi on `dataDir` in to Radius through the Radius plugin's commands, unless it is: prints the device code and
- * where to approve it, then waits until the sign-in is done (or fails).
- */
-async function radiusSignIn(dataDir: string): Promise<void> {
-	if (await radiusSignedIn(dataDir)) return;
-	let account = (await commandOn(dataDir, "radius-login")) as Account;
-	if (account.status === "signingIn" && account.code) {
-		console.log(`Sign in to Radius: open ${account.uri} and enter ${account.code}`);
-	}
-	for (;;) {
-		await sleep(2000);
-		account = (await commandOn(dataDir, "radius-status")) as Account;
-		if (account.status === "signedIn") break;
-		if (account.status !== "signingIn") throw new Error("pi-roam: the Radius sign-in did not finish");
-	}
+/** Signs the Pi `pi` reaches in to Radius for a restore, unless it is: no remote access asked for, none turned on. */
+async function radiusFor(pi: LoginPi): Promise<void> {
+	if ((await radiusOf(pi)).signedIn !== null) return;
+	await radiusSignIn(false, pi);
 	console.log("pi-roam: signed in to Radius");
 }
-
-/** Whether the Pi on `dataDir` is signed in to Radius. */
-async function radiusSignedIn(dataDir: string): Promise<boolean> {
-	return ((await commandOn(dataDir, "radius-status")) as Account).status === "signedIn";
-}
-
-/** The Radius plugin's sign-in as its commands answer it (`plugins/radius/commands.ts`), as its page shows it. */
-type Account = { readonly status: string; readonly code?: string | null; readonly uri?: string | null };
 
 /** The person's answers on stdin, a line each: `ask` prints a question, takes the next line (kept if it came early). */
 type Answers = { ask(question: string): Promise<string>; close(): void };
@@ -1521,10 +1872,14 @@ async function supervisorOn(dataDir: string, ms = ASK_MS): Promise<Supervising |
 /**
  * What the start line adds after the port: ". Open <link>" with a fresh owner link from the server on `dataDir` (a
  * sign-in plugin's command `owner-link`), or nothing while no plugin offers that command: the base runs without one.
+ * With `publicHost` the same link at `https://<publicHost>` too, on a line of its own: its one-time token signs in at
+ * either, once.
  */
-async function opening(dataDir: string): Promise<string> {
+async function opening(dataDir: string, publicHost?: string): Promise<string> {
 	const link = await ownerLink(dataDir);
-	return link === undefined ? "" : `. Open ${link}`;
+	if (link === undefined) return "";
+	if (publicHost === undefined) return `. Open ${link}`;
+	return `. Open ${link}\n${throughProxy(link, publicHost)}`;
 }
 
 /** A fresh owner link from the server on `dataDir` (`owner-link`), or `undefined` while no plugin offers it. */

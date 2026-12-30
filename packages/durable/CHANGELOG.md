@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.12.0] - 2026-12-25
+
+### Added
+
+- `ExecutionError.exited` (`{ exitCode, afterMs }`): on a timeout, set when the command's own process had exited before the deadline, so the call was only waiting for output from processes it left running. `NodeExecutionEnv` sets it ([#11613](https://github.com/earendil-works/pi/issues/11613))
+- `ToolExecutionApi.caller` (`"model"` or `"tools"`): who made the call, so a tool can do costly work for `structuredOutput` only when a program reads it
+
+### Changed
+
+- The `structuredOutput` of `bash` and `powershell`, which code mode scripts and other calling tools get, holds up to 1 MiB of output (or the tool's `maxBytes`, when higher) instead of the model's last 2,000 lines or 50 KB, as in the coding agent; longer output keeps its start and end around an omission marker. A script that read a file through `base64` got only its end. `truncated` now says whether this value omits output. What the model sees and the progress commits keep their limits. A wrapper that transforms `api.output` must set `api.outputWindow` to `undefined`, as before for skipped text: else programs now get the full output's file, which holds the text before the transform
+
+### Fixed
+
+- Fixed the `bash` and `powershell` tools reporting only "Command timed out after N seconds" for a command whose shell had exited before the timeout, while a background process it started kept writing to its output: the message now adds the shell's exit code and run time, as the coding agent's `bash` tool does, so a command that finished and failed is not taken for a slow one ([#11613](https://github.com/earendil-works/pi/issues/11613))
+- Compaction summary requests set no `maxTokens`: they were capped at `0.8 * reserveTokens` (13,107 tokens by default), thinking included, so at `high` or `max` thinking the summary stopped at the limit, compaction failed with "Summarization hit the token limit; the summary is incomplete", and every later message of the conversation failed the same way. The provider now sizes the output from the model's limit and the request's context, as for a turn, and as the coding agent does since [#11036](https://github.com/earendil-works/pi/pull/11036); `reserveTokens` only decides when compaction starts. `SummaryRequest` has no `maxTokens` field ([#13546](https://github.com/earendil-works/pi/issues/13546))
+
 ## [1.11.0] - 2026-12-21
 
 ### Breaking Changes

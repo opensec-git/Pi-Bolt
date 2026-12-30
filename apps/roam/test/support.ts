@@ -14,7 +14,8 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { globSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { request } from "node:http";
+import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,6 +33,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { callerKey } from "@earendil-works/pi-roam/v1/server";
 import { ids, type ServerError, type TestServerOptions } from "@earendil-works/pi-roam/v1/testing";
+import { startOf as liveStart } from "../scripts/test-temp.ts";
 import { FACET_CACHE } from "../src/api/v1/testing/facet-cache.ts";
 import { HOST_EXPORTS } from "../src/api/v1/testing/host-exports.ts";
 import { builtInRoot, MEMO, omittedNames } from "../src/api/v1/testing/test-server.ts";
@@ -49,8 +51,12 @@ import {
 import { PLUGINS, WORKER } from "../src/install.ts";
 import { MAX_SOCKET_PATH_BYTES, shortLink, supervisorSocket } from "../src/local-socket.ts";
 import { NO_PLUGIN_POLICY } from "../src/plugin-policy.ts";
-import { SERVER_MODULE, type ServerEnd, startServer } from "../src/server.ts";
+import { SERVER_MODULE, type ServerEnd, type ServerOptions, startServer } from "../src/server.ts";
+import { compiledCodeApart } from "./case-end.ts";
 import { ProbeAgents } from "./plugins/probe/contract.ts";
+import { alive } from "./program.ts";
+
+export { alive };
 
 /**
  * A new temporary home (a real path) named `prefix…`, where a Pi's data directory leaves its sockets room without a
@@ -233,14 +239,9 @@ export function shut(
 	);
 }
 
-/** Whether process `pid` lives. */
-export function alive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
+/** Whether `pid` is still running: on POSIX, signal 0 also finds a zombie until its parent reaps it. */
+export function runningProcess(pid: number): boolean {
+	return process.platform === "win32" ? alive(pid) : liveStart(pid) !== undefined;
 }
 
 /** A `pi-roam server` launched in the foreground: its pid and port, once it printed them. */
@@ -436,14 +437,41 @@ export async function pageHtml(port: number): Promise<string> {
 	return response.text();
 }
 
+/**
+ * The status of `GET <path>` (`/` by default) sent to `address`:`port` with `Host: host` and `headers` ("200", "403"),
+ * or the connection's error code ("ECONNREFUSED").
+ */
+export function statusAt(
+	address: string,
+	port: number,
+	host: string,
+	options: { readonly headers?: Readonly<Record<string, string>>; readonly path?: string } = {},
+): Promise<string> {
+	const { headers = {}, path = "/" } = options;
+	return new Promise((resolve) => {
+		const sent = request({ host: address, port, path, headers: { host, ...headers } }, (answer) => {
+			answer.resume();
+			resolve(String(answer.statusCode));
+		});
+		sent.on("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? error.message));
+		sent.end();
+	});
+}
+
+/** One of this machine's IPv4 addresses that is not loopback, if it has one: another interface a server may listen on. */
+export const OTHER_ADDRESS = Object.values(networkInterfaces())
+	.flat()
+	.find((each) => each !== undefined && each.family === "IPv4" && !each.internal)?.address;
+
 /** Facets of the server's own, loaded with its plugins. */
 export type Facets = readonly { name: string; facet: ReturnType<typeof defineFacet> }[];
 
 /**
  * A server starting on a new data directory with the built-in plugins (`builtIn`: Pi Roam's own, or a copy a case
  * edits), `facets`, and the data directory's user root (`plugins`, not required) holding `plugins`' files, listening on
- * `port` (0: a free one), This device's home a folder of the case's own; what its `onStop` and `onError` heard. Shares
- * `testServer`'s page memo and facet cache, with the same `leaveOut` and `bases` choices.
+ * `port` (0: a free one; at `options.host`, with `options.publicHosts` admitted), This device's home a folder of the
+ * case's own; what its `onStop` and `onError` heard. Shares `testServer`'s page memo and facet cache, with the same
+ * `leaveOut` and `bases` choices.
  */
 export async function starting(
 	t: TestContext,
@@ -451,11 +479,12 @@ export async function starting(
 	plugins: Readonly<Record<string, string>> = {},
 	builtIn = PLUGINS,
 	port = 0,
-	options: Pick<TestServerOptions, "leaveOut" | "bases"> = {},
+	options: Pick<TestServerOptions, "leaveOut" | "bases"> & Pick<ServerOptions, "host" | "publicHosts"> = {},
 ) {
 	const dataDir = await mkdtemp(join(tmpdir(), "pi-roam-server-"));
 	// This device's home, a folder of the case's own: nothing the server does reaches the real home.
 	const home = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-server-home-")));
+	await compiledCodeApart(dataDir);
 	const root = join(dataDir, "plugins");
 	await mkdir(root, { recursive: true });
 	for (const [file, source] of Object.entries(plugins)) await written(join(root, file), source);
@@ -475,6 +504,8 @@ export async function starting(
 			memo: MEMO,
 			...(FACET_CACHE === undefined ? {} : { facetCache: FACET_CACHE }),
 			port,
+			...(options.host === undefined ? {} : { host: options.host }),
+			...(options.publicHosts === undefined ? {} : { publicHosts: options.publicHosts }),
 			version: "test",
 			worker: WORKER,
 			facets,

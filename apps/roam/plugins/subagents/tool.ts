@@ -86,8 +86,8 @@ const Name = described(
 	"The subagent's name: unique among the session's subagents not archived",
 );
 
-/** A spawn's or update's model: `null` (or left out) the caller's. */
-const Model = described(union([ModelChoice, nul()]), "Its model; left out or null: yours");
+/** A spawn's or update's model: `null` (at a spawn, left out too) the main agent's as it is then, copied by A. */
+const Model = described(union([ModelChoice, nul()]), "Its model; null (or left out at spawn): yours as it is now");
 
 /** Where a subagent works: `null` (or left out) the caller's folder on the caller's machine. */
 const Where = described(
@@ -99,7 +99,7 @@ const Where = described(
 const Tools = described(
 	union([ToolsAllowlist, nul()]),
 	"An allowlist from list's tools: direct tools, codemode, and whole code-mode namespaces (all their tools). Left " +
-		"out or null: all of yours; []: none, it can only answer and use these subagent tools",
+		'out or null: all of yours; []: none at all, it can only answer (for text you don\'t trust); ["codemode"]: only messages',
 );
 
 /** `spawn`'s arguments. */
@@ -138,7 +138,7 @@ const SendArgs = obj({
 	wait: opt(described(bool(), "Resolve with its answer, { text } or { error }; nothing is reported to you")),
 });
 
-/** `update`'s arguments: each field given changes, `null` drops the subagent's own. */
+/** `update`'s arguments: each field given changes, `null` goes back to the main agent's. */
 const UpdateArgs = obj({ name: Name, model: opt(Model), location: opt(Where), tools: opt(Tools) });
 
 /** `stop`'s arguments. */
@@ -344,7 +344,8 @@ function missing(tick: string): never {
  */
 async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 	const { api, sources, context } = call;
-	const { name, task, model, location, tools, wait, once, schema } = args;
+	const { name, task, location, tools, wait, once, schema } = args;
+	const model = args.model ?? undefined;
 	const waits = wait === true || once === true;
 	if (schema !== undefined && !waits) throw invalid("args", "subagents: schema needs wait or once");
 	if (schema !== undefined && schema.type !== "object")
@@ -428,14 +429,19 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 	// Its choices applied before its first request: the settings name it, and the harness made Durable match them. Then
 	// the task is submitted here, so the subagent works when the call returns (its carrier's own submit of it, the same
 	// request, is admitted once).
-	await until(sources.settings, (now) => now?.known === true && now.conversations.get(key)?.name === name, context);
+	const applied = (await until(
+		sources.settings,
+		(now) => now?.known === true && now.conversations.get(key)?.name === name,
+		context,
+	)) as KnownSettings;
 	await open(call).ready(context);
 	const given = granted(allowed ?? null, offers, false);
-	// Never on another model than the one asked for: still missing here once ready (refused meanwhile, the readiness
+	// Never on another model than its row names: still missing here once ready (refused meanwhile, the readiness
 	// bound passed, a kind without request code on this worker), nothing is submitted; its carrier applies the same rule
 	// and reports that the task was not sent (`tasks.ts`, `notSent`; `api.models` is read at each access).
-	if (model !== undefined && model !== null && api.models.getModel(model.provider, model.model) === undefined) {
-		const note = `It never ran: the model ${model.model} of provider ${model.provider} isn't available here; the task was not sent.`;
+	const named = applied.conversations.get(key)?.model ?? undefined;
+	if (named !== undefined && api.models.getModel(named.provider, named.model) === undefined) {
+		const note = `It never ran: the model ${named.model} of provider ${named.provider} isn't available here; the task was not sent.`;
 		return { value: { name, conversation: key, tools: given, note }, conversation: key };
 	}
 	const child = (await api.conversation(made.conversation, context))!;
@@ -623,7 +629,7 @@ async function lastAnswer(tx: Tx, conversation: ConversationId): Promise<Answer>
 /** How many entries one read back takes. */
 const PAGE = 20;
 
-/** Changes a subagent's model, location or tools (each `null`: its own dropped, inherited again). */
+/** Changes a subagent's model (`null`: A copies main's), location or tools (`null`: its own dropped, inherited again). */
 async function updateAgent(call: Call, args: Static<typeof UpdateArgs>) {
 	const { api, context } = call;
 	const settings = await settingsOf(call, context);
@@ -700,7 +706,7 @@ async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<t
 						? granted(own.tools ?? null, tools, own.reply !== undefined)
 						: own.tools === undefined || own.tools === null
 							? null
-							: [...own.tools, ...KEPT, ...(own.reply === undefined ? [] : [REPLY_TOOL])],
+							: [...own.tools, ...keptWith(own.tools), ...(own.reply === undefined ? [] : [REPLY_TOOL])],
 				archived: own.archived === true,
 			},
 		];
@@ -709,17 +715,20 @@ async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<t
 	return { agents, tools: [...tools.direct, ...tools.codemode, ...tools.namespaces] };
 }
 
-/**
- * What every subagent keeps whatever its allowlist (`plugins/harness/tool-allowlist.ts`): code mode with the subagent
- * tools it may call.
- */
+/** Code mode with the subagent tools a subagent may call. */
 const KEPT = [CODEMODE_TOOL_NAME, subagentTool("send"), subagentTool("answer"), subagentTool("list")];
+
+/**
+ * What a subagent with allowlist `allowed` keeps besides what it names (`plugins/harness/tool-allowlist.ts`): `KEPT`,
+ * nothing with an empty one.
+ */
+const keptWith = (allowed: readonly string[] | null): readonly string[] => (allowed?.length === 0 ? [] : KEPT);
 
 /** A tool the main agent may give, as `list` shows it: its name and its description's first sentence. */
 type Offered = { readonly name: string; readonly about: string };
 
 /**
- * The tools the main agent may give (the subagent tools' namespace it never gives: every subagent keeps it): its direct
+ * The tools the main agent may give (the subagent tools' namespace it never gives: a subagent given any tool keeps what it may call): its direct
  * tools, code mode (`codemode`, its own tool) and its code-mode namespaces with a tool not kept to the main conversation,
  * one line each.
  */
@@ -746,8 +755,8 @@ async function offered(
 
 /**
  * What a subagent with allowlist `allowed` gets of the `tools` the main agent offers, by name, as the harness makes its
- * filter (`plugins/harness/tool-allowlist.ts`): `null` everything; else the names it gives that are offered, and code
- * mode with the subagent tools always (with a one-shot's `reply`).
+ * filter (`plugins/harness/tool-allowlist.ts`): `null` everything; `[]` nothing; else the names it gives that are
+ * offered, and code mode with the subagent tools (each with a one-shot's `reply`).
  */
 function granted(
 	allowed: readonly string[] | null,
@@ -758,7 +767,7 @@ function granted(
 		allowed === null
 			? names.map(({ name }) => name)
 			: names.flatMap(({ name }) => (allowed.includes(name) ? [name] : []));
-	return [...given(tools.direct), ...KEPT, ...given(tools.namespaces), ...(reply ? [REPLY_TOOL] : [])];
+	return [...given(tools.direct), ...keptWith(allowed), ...given(tools.namespaces), ...(reply ? [REPLY_TOOL] : [])];
 }
 
 /** The selectors of allowlist `allowed` that name a tool, code mode or a namespace of the main agent's `tools`. */

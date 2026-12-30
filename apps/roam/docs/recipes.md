@@ -312,7 +312,7 @@ function PadScreen({ held }: ThingViewProps<typeof PadKind, []>) {
 - **A text kept elsewhere** (a file): `textServer`'s `source`, which loads, persists and brings in outside changes
   (target-api §4, "A text per thing").
 
-Test: the editor on page stand-ins with the owner's rules in the test (`test/text-editor.stand-ins.test.tsx`), two
+Test: the editor in a component test (`test/text-editor.component.test.tsx`), two
 browsers typing at once (`test/text-editor.test.ts`), the server side through real holds
 (`test/things/thing-text.test.ts`). Read more: target-api §4, "A text per thing".
 
@@ -1175,7 +1175,7 @@ opens with it (Opens with, holding below) or the address names it (`?app=`: Swit
 reaches a workspace whose own Opens with names another registered app);
 a workspace kind whose workspaces should open in it answers `opensWith` from its `making`. It gets the path rows from
 Pi (inert ancestors named), the focus, and its own piece after `-`, decides what the focus shows, and says so where it
-can't show a place (`AppCannotShow`). Its links and moves (`useLinks()`, by a target's ids alone) stay in it, but for
+can't show a place (`AppCannotShow`). It isn't on Home by itself: give it [a tile](#i-want-my-app-on-home-a-tile). Its links and moves (`useLinks()`, by a target's ids alone) stay in it, but for
 a workspace whose own Opens with names another app. The hub app's piece is `~settings` or nothing ([a settings screen
 per level](#i-want-a-settings-screen-per-level-in-my-app)).
 
@@ -1566,9 +1566,9 @@ See: target [§20](target-api.md#20-writing-an-app-the-coding-app) ("The rail").
 
 ### I want my own group in the coding rail
 
-Contribute your group to `CodingRailSections` (`/v1/web/coding`) at `slot: "body"`, named by its `part` and drawn by
-its `component`. The rail draws groups by `order`. The coding plugin gives Pinned order 10 and Places (the tree) order
-50. Set `order` to put your group above, between or below those two.
+Contribute your group to `CodingRailSections` (`/v1/web/coding`) at `slot: "body"`, named by its `part` and drawn by its
+`component`. The rail draws groups by `order`. The coding plugin gives Pinned order 10, Places (the tree) order 50 and
+Archive order 90. Set `order` to put your group above, between or below them.
 
 The rail draws `title` above your group even when the group draws nothing. If your group can be empty, omit `title`
 and draw the label yourself, as Pinned does. Draw nothing while the group is empty.
@@ -2232,7 +2232,9 @@ See: target [§8 "Archived workspaces"](target-api.md#archived-workspaces).
 
 `useThings(workspace, { kind?, from? })` lists the things living in a workspace or coming down to it that the reader is
 let in on, whole and live, nearest last; the page sorts them by name to show them (`compareNames`). Every screen
-asking the same list shares one.
+asking the same list shares one. It lists that one workspace: for what is in the
+sessions and projects below it too, see "I want every document in a project, with those of its sessions and the
+projects below it".
 
 ```tsx
 // rc-team/team-board.tsx
@@ -2323,6 +2325,178 @@ const DocumentLink = memo(function DocumentLink({ row, href }: { readonly row: T
   the view outright and leave the app. The gear is a move (`useLinks().open(target, { kind: "settings" })`).
 
 See: target [§14](target-api.md#14-lists-finding-things).
+
+### I want every document in a project, with those of its sessions and the projects below it
+
+`useThings` lists one workspace. A Selection lists rows across everything below one, live and a page at a time: a
+plugin says in its contract which kinds, how deep, which of them and in what order, registers it on the server
+(`serveSelections`) and shows it with `useSelection`. The server gives each reader the rows they may open and no other,
+and keeps them so: a role given or taken, a move, an archive changes the list by itself. Here it is a view of teams; for
+coding projects (a project may hold projects, there is no folder kind), name `Project` (`/v1/coding`) in the view's
+`kinds`, or leave `kinds` out for every workspace.
+
+```ts
+// rc-team/contract.ts
+import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
+import { teamPlugin } from "./plugin.ts";
+
+/** Every document of a team (`acme.team.documents`), a view of teams. */
+export const DocumentsView = teamPlugin.view("documents");
+
+/** Every document of a workspace and of everything below it, sessions too, the newest first. */
+export const TeamDocuments = teamPlugin.selection("documents", {
+  kinds: [DocumentKind],
+  depth: "everything",
+  sort: [{ by: "madeAt", dir: "desc" }],
+});
+```
+```ts
+// rc-team/server.ts (shortened)
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { serveSelections } from "@earendil-works/pi-roam/v1/server";
+import { TeamDocuments, TeamSessions } from "./contract.ts";
+
+export default defineFacet((host) => {
+  serveSelections(host, [TeamSessions, TeamDocuments]);
+});
+```
+```tsx
+// rc-team/documents.tsx
+import { Button, ButtonLink, Stack, Text } from "@earendil-works/elanor-react";
+import type { SelectionRow, ThingId } from "@earendil-works/pi-roam/v1";
+import {
+  ErrorLine,
+  useAction,
+  useLinks,
+  useMessages,
+  useSelection,
+  useTargetNames,
+  type WorkspaceViewProps,
+} from "@earendil-works/pi-roam/v1/web";
+import { memo } from "react";
+import { TeamDocuments } from "./contract.ts";
+import { messages } from "./messages.ts";
+import { Unavailable } from "./unavailable.tsx";
+
+/** Every document in `workspace` and below it. */
+export function Documents({ workspace }: WorkspaceViewProps) {
+  const documents = useSelection(TeamDocuments, { workspace });
+  // The places' names, asked once for all the rows shown.
+  const names = useTargetNames({
+    workspaces: documents.kind === "ready" ? documents.rows.map(({ parent }) => parent) : [],
+  });
+  const links = useLinks();
+  const action = useAction();
+  const { t } = useMessages(messages);
+  if (documents.kind === "loading") return <Text>{t("loading")}</Text>;
+  if (documents.kind === "unavailable") return <Unavailable why={documents.why} />;
+  if (documents.kind === "failed") return <ErrorLine text={documents.error} />;
+  return (
+    <Stack gap="xSmall" data-team-documents="">
+      {documents.rows.length === 0 && <Text>{t("noDocuments")}</Text>}
+      {documents.rows.map((row) => (
+        <DocumentRow
+          key={row.row}
+          row={row}
+          place={names.workspaces.get(row.parent)?.name}
+          href={links.href({ kind: "thing", workspace: row.parent, thing: row.row })}
+        />
+      ))}
+      {documents.moreAfter && (
+        <Button
+          hierarchy="tertiary"
+          pending={action.pending}
+          onClick={() => action.run((ctx) => documents.more(ctx))}
+        >
+          {t("more")}
+        </Button>
+      )}
+      <ErrorLine text={action.error} />
+    </Stack>
+  );
+}
+
+/** One document: a link to it, its place's name beside it once known. */
+const DocumentRow = memo(function DocumentRow(props: {
+  readonly row: SelectionRow<ThingId>;
+  readonly place: string | undefined;
+  readonly href: string;
+}) {
+  return (
+    <Stack direction="row" gap="small">
+      <ButtonLink hierarchy="tertiary" data-team-document={props.row.row} href={props.href}>
+        {props.row.name}
+      </ButtonLink>
+      {props.place !== undefined && <Text>{props.place}</Text>}
+    </Stack>
+  );
+});
+```
+```tsx
+// rc-team/web.tsx (shortened)
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { workspaceView } from "@earendil-works/pi-roam/v1/web";
+import { DocumentsView, Team } from "./contract.ts";
+import { Documents } from "./documents.tsx";
+import { messages } from "./messages.ts";
+
+export default defineFacet((_host, self) => {
+  workspaceView(self, {
+    id: DocumentsView,
+    title: messages.message("documents"),
+    component: Documents,
+    kinds: [Team],
+  });
+});
+```
+
+- **`kinds`** takes kinds' tokens, of things and of workspaces (`SessionWorkspace`), `{ implementing: Interface }`, or
+  `"all"`. **`depth`:** `"here"` is right in the workspace, `"below"` also in the workspaces below it but not inside
+  sessions, `"everything"` inside sessions too.
+- **`sort`** takes `madeAt`, `touchedAt`, a mark or a summary's field, then at most one of `name`, `kind` and `where` (by
+  place). **`touchedAt` is not "last changed":** it is when the kind's own plugin last said a row was active
+  (`setRowFacts`), and its making until then. Sessions say so; documents don't, so nothing sorts them by their last edit. A
+  kind of your own does with one `setRowFacts(things, Kind, { row, touchedAt }, ctx)` after each change.
+- **`where`** narrows it (`touchedWithin(ms)`, `marked(Mark, value)`, `unread(Mark, field)`, `attention(...)`, `anyOf`,
+  `allOf`, from `/v1`). All of it is fixed in the contract: a page names a Selection and never sends one, so another
+  filter is another Selection.
+- **Who sees what is not yours to check.** Whoever is present in the workspace holds the list. It has the things their
+  role gives them at least one tick of (`atLeast` in the kind's contract): a kind only Editors read is in no Viewer's list.
+  A thing shared with them alone is in it, also from a place they aren't present in.
+- **A row** has `row` (the thing's id), `name`, `kind`, `parent` (the workspace it is in), `touchedAt` (when a document
+  was made, as above; there is no `madeAt` on it), `summary` and `marks`; it holds nothing of the thing's own data. Link
+  it by its ids; never hold a thing per row.
+- **Where each one is:** `useTargetNames`, asked once for all the rows, names the workspace a row is in and no path to it (a
+  document's page has the path in its crumbs). It has a name for every row, also for a place the reader can't open:
+  what they may open leads there. One is missing only while it loads.
+- **How people get to it.** Registering a view offers it on the workspace; it opens where nothing else is asked for
+  only if it comes first ("I want a view for a workspace"). Link it (`useLinks().href({ kind: "workspace", workspace },
+  { kind: "view", view: DocumentsView })`); in the coding app, which draws a project itself, add a menu item to its rail:
+  "I want a menu item on the coding rail's rows". A view asked for by its address has no app around it.
+- The page asks for more with `documents.more(ctx)` while `documents.moreAfter`; there is no count of all of them.
+- A session's agents hold no Selection. Server code does, and sees every row: `ctx.get(SelectionList, { screen,
+  selection: TeamDocuments.name, workspace })`.
+
+Tested as a reader holds it, on a real server and with `/v1/testing` alone, so in a plugin of any repository
+(`rc-team/test/documents.test.ts`):
+
+```ts
+// rc-team/test/documents.test.ts (shortened)
+const ann = await person(t, { name: "Ann", in: [acme], role: "viewer" }, context);
+await t.host.root(
+  async (ctx) => {
+    const params = { screen: "test", selection: TeamDocuments.name, workspace: acme };
+    const { list } = await ctx.get(SelectionList, params);
+    (await list.watch(ctx)).start(async () => {});
+    await until(list, ({ rows }) => rows.length === 2, within("the two she may open", ctx));
+  },
+  context,
+  { principal: ann },
+);
+```
+
+See: target [§14](target-api.md#14-lists-finding-things) ("Selections"); a list of sessions with their unread marks: "I want a
+list that shows a mark it doesn't filter by".
 
 ### I want the workspaces below, or the reader's topmost ones
 
@@ -3406,18 +3580,77 @@ import { Sessions } from "./sessions.tsx";
 
 - Which view opens when no app draws: the address's `?view=`, Opens with, the workspace kind's own views, the views
   offered on its kind (`kinds`), those on every kind, Settings.
+- So a view beside a kind's own is one people get to by a link (`useLinks().href({ kind: "workspace", workspace }, { kind:
+  "view", view })`), as the workspace's Opens with (its Settings), or, where the coding app draws the workspace, by a menu
+  item ("I want a menu item on the coding rail's rows").
 - `nests: false` keeps a view out of hosts; `area: "page"` takes the whole page.
 - View ids: `<plugin>Plugin.view(name)` made once in `contract.ts`, `<plugin>.<name>` (`VIEW_ID_PATTERN`: a plugin
   name's characters).
 
 See: target [§21 "Views and apps", "Which app or view draws"](target-api.md#views-and-apps).
 
+### I want my app on Home: a tile
+
+No app shows on Home by itself: Home draws Coding's tile, then one for every plugin that adds a `tile` part, in plugin
+order. The part draws nothing. It tells Home a title in the reader's language, an icon on the brand's pixel grid, the address it
+opens, and `null` where this reader should see none. The icon (`PixelGlyph`) is five rows high and as many columns wide as you say:
+each cell its row and column, counted from 0, and one of the logo's colors, `coral`, `yellow`, `blue` or `cyan`. Without a tile people reach an app
+through ⌘K's Switch app, or where a place opens with it.
+
+```tsx
+// rc-team/web.tsx
+import { homePart } from "@earendil-works/pi-roam/v1/web/home";
+import { TeamsTile } from "./home-tile.tsx";
+import { teamPlugin } from "./plugin.ts";
+
+  homePart(self, { slot: "tile", part: teamPlugin.id("tile"), component: TeamsTile });
+```
+```tsx
+// rc-team/home-tile.tsx
+import { homePath, useMessages } from "@earendil-works/pi-roam/v1/web";
+import type { HomeTileProps, PixelGlyph } from "@earendil-works/pi-roam/v1/web/home";
+import { useLayoutEffect } from "react";
+import { TeamsHomeApp } from "./contract.ts";
+import { messages } from "./messages.ts";
+
+/** Two people on the brand's pixel grid: each cell its row, column and color. */
+const PEOPLE: PixelGlyph = {
+  columns: 5,
+  cells: [
+    [0, 1, "coral"],
+    [0, 3, "blue"],
+    [2, 0, "coral"],
+    [2, 1, "coral"],
+    [2, 3, "blue"],
+    [2, 4, "blue"],
+  ],
+};
+
+/** Tells Home the tile before the page paints, and draws nothing itself (`onTile(null)`: no tile for this reader). */
+export function TeamsTile({ onTile }: HomeTileProps) {
+  const { t } = useMessages(messages);
+  const title = t("home");
+  useLayoutEffect(() => {
+    onTile({ title, glyph: PEOPLE, path: homePath([], TeamsHomeApp) });
+  }, [onTile, title]);
+  return null;
+}
+```
+
+- `useLayoutEffect`, not `useEffect`: the tile is there with the page, not after it.
+- A tile that depends on something (a role, a setting): any hook works in the part. Tell `null` until you know and while the
+  answer is no; Home takes the tile in or out at each call.
+- The home plugin needn't be in `plugin.json`'s `requires`: without it there is no Home, and the part goes nowhere.
+
+See: the home plugin's README (`pi.home` in the docs tools), "What it adds"; a tile only owners see: `ShowAroundTile` in
+`plugins/onboarding/show-around.tsx`.
+
 ### I want an app for home
 
 Home is drawn by an app with no path and no focus: `?app=`, the install's default (an owner's Start app in
 Preferences under This Pi), the first listed app in plugin order. A Pi's default is the home plugin's launcher (`pi.home.app`, set
-at its first start), so a new app shows there as a tile and in Switch app (unless it registers `listed: false`), and
-draws home only by its tile or entry (`?app=`), or when an owner makes it the start app. Every app is an `appView`; it
+at its first start), so a new app shows in Switch app (unless it registers `listed: false`), on Home only with [a
+tile](#i-want-my-app-on-home-a-tile), and draws home itself only by its tile or entry (`?app=`), or when an owner makes it the start app. Every app is an `appView`; it
 also draws anywhere the address names it.
 
 ```tsx
@@ -3821,7 +4054,7 @@ entryRenderer(self, CiRun, ({ entry }) => <a href={entry.data.url}>{`Run ${entry
   own `pi.harness.input`, drawn as a message.
 
 Test: `apps/roam/plugins/sessions/test/session-control.test.ts`; the drawn message,
-`apps/roam/plugins/transcript/test/transcript-view.stand-ins.test.tsx`, "draws a drawn input". See: target
+`apps/roam/plugins/transcript/test/transcript-view.component.test.tsx`, "draws a drawn input as its author's message". See: target
 [§6](target-api.md#who-sent-an-input), "Inputs from server code".
 
 ### I want my kind to be mentionable
@@ -4029,94 +4262,71 @@ describe("counting", () => {
 
 See: [`testing.md`](testing.md).
 
-### I want to test my page components fast
+### I want to test my page components
 
-Page stand-ins (`/v1/testing/page`) render your page code, unchanged, in jsdom on a real page host against a server
-you seed: milliseconds a case. Test files are `*.test.tsx`, run with the register loaded first:
-`node --conditions=source --import @earendil-works/pi-roam/v1/testing/page --test ./test/counter-view.test.tsx` (a plugin
-outside Pi Roam installs `jsdom`, `@testing-library/dom` and `@testing-library/user-event`, Pi Roam's optional peers).
+A component test runs your page code in a page of a real browser on a real Pi with your plugin loaded: about 0.3 s a case,
+once the page and the Pi are up. Test files are `*.test.tsx`, run with the register loaded first:
+`node --conditions=source --import @earendil-works/pi-roam/v1/testing/register --test ./test/counter-view.test.tsx` (a
+plugin outside Pi Roam leaves `--conditions=source` out and installs `@testing-library/dom`, Pi Roam's optional peer). It
+needs Chrome or Chromium; `CHROMIUM_BIN` names one it doesn't find by itself.
 
 ```tsx
 // rc-counter/test/counter-view.test.tsx
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
-import { PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
+import { it } from "node:test";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
 import { CounterKind, CounterView } from "../contract.ts";
-import counterWeb from "../web.tsx";
 
-const pi = ids.workspace("pi");
-const counter = ids.thing("c1", CounterKind);
-
-/** The page: what its address shows, drawn by the page host (as the chrome's frame draws it). */
-function Page() {
-  return <PageView current page={usePageView()} />;
-}
-
-let page: PageStandIns;
-beforeEach(async () => {
-  // The count the stand-in shows: the test sets it, as the counter's server would.
-  const count = standInValue<number>(0);
-  page = await pageStandIns(
-    {
-      tree: {
-        workspace: pi,
-        kind: ids.kind("pi.things.pi"),
-        name: "Root",
-        things: [{ thing: counter, kind: CounterKind.name, name: "Visits", ticks: ["read", "write"] }],
-      },
-      // The counter's server, as the test plays it: the count, and +1 adding one.
-      serve: [
-        standIn(CounterKind, ({ self }) => ({
-          count: () => count.watch(self),
-          increment: async () => {
-            count.set(count.value + 1);
-            return null;
-          },
-        })),
-      ],
-      builtIns: ["things"],
-      facets: [{ name: "rc-counter", facet: counterWeb }],
-      address: `/w/${pi}/t/${counter}?view=${CounterView}`,
-    },
-    context,
-  );
-  page.render(<Page />);
-});
-afterEach(() => page.close(context));
-
-it("counts with Write, shows the count with Read alone, and is gone without a tick", async () => {
+it("counts with Write, shows the count with Read alone, and is gone without a role", async () => {
+  const page = await componentPage({ as: "participant" });
+  const counter = await page.make(CounterKind, { name: "Visits" });
+  page.show(counter, CounterView);
   await page.user.click(await page.screen.findByRole("button", { name: "+1" }));
   await page.screen.findByText("1");
-  // The grant changes live: Read alone draws the count, no +1.
-  page.behavior.setTicks(counter, ["read"]);
+  // What the person may do changes live: a Viewer sees the count, no +1.
+  await page.setRole("viewer");
   await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "+1" }) === null));
-  page.behavior.setTicks(counter, []);
+  await page.screen.findByText("1");
+  await page.setRole("none");
   await waitFor(() => assert.ok(page.screen.queryByText("1") === null));
-  assert.deepEqual(page.errors, []);
+});
+
+it("says why +1 was refused, on the kit's error line", async () => {
+  const page = await componentPage({ as: "participant" });
+  page.show(await page.make(CounterKind), CounterView);
+  const button = await page.screen.findByRole("button", { name: "+1" });
+  page.calls.refuse(CounterKind, "increment", new Error("The counter is full."));
+  await page.user.click(button);
+  await waitFor(() =>
+    assert.match(
+      document.querySelector("[data-error-line]")?.textContent ?? "",
+      /The counter is full\./,
+      "its words",
+    ),
+  );
+  assert.equal(document.querySelector("[data-counter-count]")?.textContent, "0", "nothing counted");
 });
 ```
 
-- `render` draws under React's StrictMode, always: every component renders twice and every mount is replayed, so a
-  write during render or an effect that doesn't clean up fails the case; fix the component, never the test.
-- `tree` is Pi and the places below with the person's ticks, facts, marks and things; `behavior` changes them live
-  (`setTicks(thing, ["read"])`: a grant change, re-admitted as on a real server; `setFacts`, `setMark`, `addChild`,
-  `setRows`, …).
-- Your kind's object is a `standIn`: you play its server, with `standInValue` and `standInRows` (a list's rows) you set.
-- `builtIns` loads built-in plugins' real page facets (`things` draws `PageView`, sheets and rows; `layout` the panes);
-  `components` stands in for other plugins' tokens.
-- Assert `page.log.moves` (each history step with its address), `page.log.calls`, `page.rendered("MyRow")` (renders by
-  key) and `page.errors` empty.
+- Each case opens one page of its own: `componentPage` makes a person with a role (`as`, an Editor unless said) in a place
+  named Team, signed in; `page.setRole` changes the role live, as an Admin would.
+- Your kind's server is the real one: `page.make(Kind, { name, input })` makes a thing in Team, `page.things` writes and
+  reads any other row as server code, `page.host.get(...)` calls an object as the page's person.
+- `page.show(thing, view)` opens a thing's address and draws it as the page's frame does; `page.render(<Part />)` draws a
+  part alone. It renders under React's StrictMode, always: every component renders twice and every mount is replayed, so
+  a write during render or an effect that doesn't clean up fails the case; fix the component, never the test.
+- `page.user` is a person's mouse and keyboard; it waits until what it presses is there, enabled and still.
+- Wait for the state itself (`page.screen.findByText`, `waitFor`), never for a time. Before saying that something isn't
+  shown, `await page.loaded()`: the page then has all it asked for, and has drawn it.
+- `page.calls.hold(Kind, "increment")` holds a call back so the case sees the page while it is out; `refuse` fails it.
+- Assert `page.moves` (each history step with its address), `page.calls.log` and `page.rendered("MyRow")` (renders by key).
+  What the page reports, an error or a warning, fails the case by itself.
 - Assert on text or `null`, never with an element as an operand of `assert.equal`, `deepEqual` and their kin:
-  `assert.ok(page.screen.queryByText("1") === null, "gone")`, `assert.equal(row?.textContent, "1")`. A failing
-  `assert.equal(element, null, "gone")` doesn't fail: Node builds its diff (also with a message given) over the
-  element's React fiber, which reaches the whole page, and takes the machine's memory (testing.md "Footguns").
-- Keep a browser test (`openPage`) for the look at both widths, light and dark, and for layout and the real history.
+  `assert.ok(page.screen.queryByText("1") === null, "gone")` (testing.md "Footguns").
+- Keep a page test (`openPage`) for the whole page: its look at both widths, light and dark, a reload, two people at once.
 
-See: [`testing.md`](testing.md) "The page, stand-ins".
+See: [`testing.md`](testing.md) "Component tests in a browser".
 
 ### I want to test an agent tool
 

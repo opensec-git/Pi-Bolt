@@ -46,11 +46,13 @@ import {
 	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
 import type { InterfaceHeld, SessionObjects, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { alive, publishPid, startedPid } from "../../../test/program.ts";
 import { eventually } from "../../../test/until.ts";
 import { CacheWarming } from "../cache-warming.ts";
 import {
 	builtInModelProviders,
 	type ModelId,
+	type ModelInfo,
 	ModelProvider,
 	NO_CONFIG,
 	type ProviderId,
@@ -373,10 +375,11 @@ const P = ids.thing("P", ModelProvider);
  * each definition answered by `define` (the model in use: `m`); held by an effect context the case may end.
  */
 function transitions(define: (model: string) => Promise<unknown>, rows: readonly string[] = ["m"]) {
-	const info = (id: string, name = id) => ({
+	const info = (id: string, name = id, levels: ModelInfo["thinkingLevels"] = ["off"]) => ({
 		model: own.model(id),
 		name,
 		reasoning: false,
+		thinkingLevels: levels,
 		contextWindow: 1,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	});
@@ -415,7 +418,10 @@ function transitions(define: (model: string) => Promise<unknown>, rows: readonly
 	/** New rows offering `next`, each named `<id> <edition>` (another edition: rows that changed though the ids didn't). */
 	const offer = (next: readonly string[], edition = "") =>
 		offered.set({ rows: next.map((id) => info(id, `${id} ${edition}`.trim())), moreAfter: false });
-	return { inUse, providers, offer, objects, holding, effect, ids };
+	/** New rows offering `m` alone, at `levels`. */
+	const offerAt = (levels: ModelInfo["thinkingLevels"]) =>
+		offered.set({ rows: [info("m", "m", levels)], moreAfter: false });
+	return { inUse, providers, offer, offerAt, objects, holding, effect, ids };
 }
 
 /** A model's definition as the server answers it. */
@@ -597,6 +603,31 @@ describe("the models in use across changes (Astra's transitions, Opus's probe)",
 			await t.offer(["m"]);
 			await turn();
 			assert.equal(calls, 1);
+		} finally {
+			t.effect.cancel();
+		}
+	});
+
+	// #13464
+	it("fetches again for rows that differ in a model's thinking levels alone", async () => {
+		let calls = 0;
+		const t = transitions(async (id) => {
+			calls++;
+			return defined(id);
+		});
+		try {
+			await turn();
+			// Another level at the same count, one more, one fewer, then the same again.
+			for (const [levels, fetched] of [
+				[["low"], 2],
+				[["low", "high"], 3],
+				[["low"], 4],
+				[["low"], 4],
+			] as const) {
+				await t.offerAt([...levels]);
+				await turn();
+				assert.equal(calls, fetched, levels.join(", "));
+			}
 		} finally {
 			t.effect.cancel();
 		}
@@ -845,6 +876,7 @@ describe("a request whose configuration moves while its key resolves", () => {
 					context,
 				);
 				const before = await account.bound({ model }, context);
+				assert.ok(before?.revision !== undefined, "the model is bound before the key changes");
 				const code = recordingCode();
 				const inUse = new ModelsInUse(
 					() => choosing(held.thing, model),
@@ -871,7 +903,7 @@ describe("a request whose configuration moves while its key resolves", () => {
 					context,
 				);
 				await writeFile(join(dir, "ready"), "ready");
-				assert.equal((await account.bound({ model }, context))?.revision, before?.revision, "the same definition");
+				assert.equal((await account.bound({ model }, context))?.revision, before.revision, "the same definition");
 				const answer = await pending;
 				assert.equal(answer.stopReason, "stop", answer.errorMessage);
 				assert.equal(code.seen[0]?.apiKey, "test-two");
@@ -894,8 +926,6 @@ type Requests = {
 	readonly dir: string;
 	/** Sends one request of `model` through the worker's providers, as the harness does. */
 	ask(model: ModelId): Promise<AssistantMessage>;
-	/** Waits until the key's command wrote `name` into the case's folder. */
-	wrote(name: string): Promise<void>;
 };
 
 /**
@@ -934,16 +964,7 @@ async function requesting(chosen: (models: readonly ModelId[]) => ModelId, fn: (
 					messages: [{ role: "user", content: "hi", timestamp: 0 }],
 				});
 			};
-			const wrote = (name: string) =>
-				eventually(
-					() =>
-						readFile(join(dir, name)).then(
-							() => true,
-							() => false,
-						),
-					(seen) => seen,
-				).then(() => {});
-			await fn({ session, held, store, account, code, inUse, dir, ask, wrote });
+			await fn({ session, held, store, account, code, inUse, dir, ask });
 		} finally {
 			cancel();
 			await rm(dir, { recursive: true, force: true });
@@ -953,7 +974,7 @@ async function requesting(chosen: (models: readonly ModelId[]) => ModelId, fn: (
 
 /** A key command that writes its pid into `dir`/started, waits for `dir`/ready, then prints `key`. */
 const slowKey = (dir: string, key: string) =>
-	`!echo $$ > '${dir}/started'; while ! test -f '${dir}/ready'; do sleep 0.02; done; rm -f '${dir}/started'; echo ${key}`;
+	`!${publishPid(join(dir, "started"))}; while ! test -f '${dir}/ready'; do sleep 0.02; done; rm -f '${dir}/started'; echo ${key}`;
 
 describe("the worker's requests across changes (design §5's harness and availability cases)", () => {
 	it("a failing key command: its problem shown, the provider still available, the next request after a repair works and clears it", async () => {
@@ -1012,15 +1033,14 @@ describe("the worker's requests across changes (design §5's harness and availab
 	it("a route change while its key's command runs: the command stopped, the request sent once more to the new address", async () => {
 		await requesting(
 			(models) => models[0]!,
-			async ({ held, store, code, dir, ask, wrote }) => {
+			async ({ held, store, code, dir, ask }) => {
 				const model = (await held.ref.models.watch(context)).value.rows[0]!.model;
 				await store.setKeyValue(
 					{ provider: held.thing, keyValue: slowKey(dir, "k"), revision: NO_CONFIG },
 					context,
 				);
 				const pending = ask(model);
-				await wrote("started");
-				const pid = Number(await readFile(join(dir, "started"), "utf8"));
+				const pid = await startedPid(join(dir, "started"));
 				await store.setConnection(
 					{ provider: held.thing, owner: true, patch: { baseUrl: "https://proxy.example/v1" } },
 					context,
@@ -1041,7 +1061,7 @@ describe("the worker's requests across changes (design §5's harness and availab
 	it("a model removed while its key's command runs: the request ends, nothing sent", async () => {
 		await requesting(
 			() => own.model("mine"),
-			async ({ held, store, code, dir, ask, wrote }) => {
+			async ({ held, store, code, dir, ask }) => {
 				await store.setModel(
 					{ provider: held.thing, owner: true, model: own.model("mine"), definition: { id: "mine" } },
 					context,
@@ -1051,7 +1071,7 @@ describe("the worker's requests across changes (design §5's harness and availab
 					context,
 				);
 				const pending = ask(own.model("mine"));
-				await wrote("started");
+				await startedPid(join(dir, "started"));
 				await store.setModel(
 					{ provider: held.thing, owner: true, model: own.model("mine"), definition: null },
 					context,
@@ -1067,15 +1087,14 @@ describe("the worker's requests across changes (design §5's harness and availab
 	it("Use taken back while its key's command runs: no auth, the command stopped", async () => {
 		await requesting(
 			(models) => models[0]!,
-			async ({ session, held, store, code, dir, ask, wrote }) => {
+			async ({ session, held, store, code, dir, ask }) => {
 				const model = (await held.ref.models.watch(context)).value.rows[0]!.model;
 				await store.setKeyValue(
 					{ provider: held.thing, keyValue: slowKey(dir, "k"), revision: NO_CONFIG },
 					context,
 				);
 				const pending = ask(model);
-				await wrote("started");
-				const pid = Number(await readFile(join(dir, "started"), "utf8"));
+				const pid = await startedPid(join(dir, "started"));
 				await s.things.setRole(
 					{
 						workspace: session,
@@ -1103,16 +1122,6 @@ describe("the worker's requests across changes (design §5's harness and availab
 async function revisionOf(provider: ProviderId) {
 	const store = await s.host.get(ModelProviderStore, {}, context);
 	return (await store.configs.one.page({ provider }, 1, context)).items[0]?.revision ?? NO_CONFIG;
-}
-
-/** Whether process `pid` still runs. */
-function alive(pid: number): boolean {
-	try {
-		process.kill(pid, 0);
-		return true;
-	} catch {
-		return false;
-	}
 }
 
 /** Who writes the cases' roles. */

@@ -198,7 +198,7 @@ export class ConversationSettings {
 		const changes: (readonly [ConversationId, AgentChange])[] = [];
 		for (const [key, own] of entries) {
 			const id = conversationId(key);
-			// A subagent's model cleared (`null`): it inherits its owner's again, as at its spawn.
+			// A subagent's row naming no model (`null`: main had none to copy): its owner's.
 			const inherited = own.model === null ? await ownerModel(tx, id) : undefined;
 			const change = this.#wanted(key, own, from, inherited);
 			// A conversation gone (a creation rolled back) takes nothing.
@@ -377,7 +377,8 @@ function allowlistOf(own: Own): ToolsAllowlist | null | undefined {
 
 /**
  * Durable's agent change for `choice`: its model by name (the model provider's id is its provider's) and its thinking
- * level as chosen (pi-ai clamps a level to the model at each request, `streamSimple`).
+ * level as chosen (a held provider clamps it to the model as it sends a request: `held-provider.ts`, the providers
+ * plugin's).
  */
 function changeOf(choice: ModelChoice): AgentChange {
 	return { model: { provider: choice.provider, modelId: choice.model }, thinkingLevel: choice.thinking };
