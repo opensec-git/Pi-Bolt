@@ -41,7 +41,7 @@ import {
 	extensionFingerprint,
 } from "./core/extensions/compiled.ts";
 import { collectAutoExtensionEntries, DefaultPackageManager } from "./core/package-manager.ts";
-import { getPackageIdentity } from "./core/package-source.ts";
+import { getPackageIdentity, isRetiredPackage } from "./core/package-source.ts";
 import { SettingsManager } from "./core/settings-manager.ts";
 import {
 	isJitOnlyStandIn,
@@ -171,13 +171,15 @@ export async function resolveCompilePackages(agentDir: string, cwd = process.cwd
 			const installed = !missing.has(source) && packageManager.getInstalledPath(source, "user") !== undefined;
 			passedOver.push({
 				path: source,
-				reason: !installed
-					? identity.startsWith("local:")
-						? "not found"
-						: "not installed, or not the version the settings name"
-					: own.length > 0
-						? "its extensions are turned off in settings"
-						: "no extensions in it",
+				reason: isRetiredPackage(source)
+					? "no longer used by Pi-Bolt"
+					: !installed
+						? identity.startsWith("local:")
+							? "not found"
+							: "not installed, or not the version the settings name"
+						: own.length > 0
+							? "its extensions are turned off in settings"
+							: "no extensions in it",
 			});
 			continue;
 		}
