@@ -51,13 +51,16 @@ class ShadowRepo(private val git: Git, private val maxFileBytes: Long = MAX_FILE
     fun snapshot(label: String): Snapshot {
         ensureInit()
         clearStaleLocks()
-        val large = largeFiles()
+        val (large, nested) = listing()
         writeLargeExcludes(large)
         if (large.isNotEmpty()) {
             git.check(listOf("rm", "--cached", "-f", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"), Git.joinZ(large), literal = true)
         }
         // An unreadable file is left out (git still exits with 1); anything worse stops the snapshot.
-        val add = git.run(listOf("add", "-A", "--ignore-errors"), timeoutMs = ADD_TIMEOUT_MS)
+        // A nested repository already in the index is left as it is: its files are its own (see [changes]).
+        val some = if (nested.isEmpty()) emptyList() else listOf("--pathspec-from-file=-", "--pathspec-file-nul")
+        val paths = if (nested.isEmpty()) null else Git.joinZ(listOf(".") + nested.map { ":(exclude,top,literal)$it" })
+        val add = git.run(listOf("add", "-A", "--ignore-errors") + some, paths, timeoutMs = ADD_TIMEOUT_MS)
         if (!add.ok && (add.code != 1 || "fatal:" in add.err)) throw GitException("git add failed (${add.code}): ${add.err.take(400)}")
         val tree = git.check(listOf("write-tree")).text.trim()
         readLast()?.let { if (it.tree == tree && it.skipped == large) return it }
@@ -203,10 +206,12 @@ class ShadowRepo(private val git: Git, private val maxFileBytes: Long = MAX_FILE
         for (name in STALE_LOCKS) File(gitDir, name).delete()
     }
 
-    private fun largeFiles(): Set<String> {
+    /** The files over [maxFileBytes], and the nested repositories (submodules) the index has. */
+    private fun listing(): Pair<Set<String>, List<String>> {
         // List without the previous large-file excludes: a file that shrank below the cap comes back.
         val listed = git.check(listOf("-c", "core.excludesFile=${File(gitDir, "info/pi-none").path}", "ls-files", "-z", "--cached", "--others", "--exclude-standard")).out
         val large = sortedSetOf<String>()
+        val nested = ArrayList<String>()
         val root = workTree.toPath()
         for (path in Git.splitZ(listed)) {
             if (path.isEmpty()) continue
@@ -216,8 +221,10 @@ class ShadowRepo(private val git: Git, private val maxFileBytes: Long = MAX_FILE
                 continue
             }
             if (attrs.isRegularFile && attrs.size() > maxFileBytes) large += path
+            // An entry of the index that is a folder; one not in it yet is listed with a `/` at the end.
+            if (attrs.isDirectory && !path.endsWith("/") && Files.exists(root.resolve(path).resolve(".git"))) nested += path
         }
-        return large
+        return large to nested
     }
 
     private fun writeLargeExcludes(large: Set<String>) {
