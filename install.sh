@@ -19,6 +19,7 @@
 #   PIBOLT_INSTALL   where to install (default: ~/.pi-bolt)
 #   PIBOLT_BIN_DIR   where to link the `pi-bolt` command (default: ~/.local/bin; in Termux $PREFIX/bin)
 #   PIBOLT_NO_PATH=1  install without changing the pi-bolt command on PATH
+#   PIBOLT_NO_LAUNCHER=1  on Linux, link pi-bolt directly to pi instead of through the .start launcher
 #   PIBOLT_YES=1     do not ask: take the default action and do not offer to start Pi-Bolt
 #   PIBOLT_LAUNCHER=1  used by the npm package's first run: download only, no menu, link or prompts
 #   PIBOLT_CONNECTIONS  connections to download over at once (default: 4; 1 for a single connection)
@@ -31,7 +32,7 @@
 #                    checksum is still checked, and a signature that does not verify always stops the install.
 #   PIBOLT_DOWNLOAD_BASE  a mirror of a release to download everything from (its signatures too); needs PIBOLT_VERSION when
 #                    which release is the latest cannot be found out
-#   PIBOLT_EXTENSIONS  yes or no: whether to install OpenSec's optional extensions (opensec-pi-subagents, opensec-pi-todo, opensec-pi-fff)
+#   PIBOLT_EXTENSIONS  yes or no: whether to install OpenSec's optional extensions (opensec-pi-subagents, opensec-pi-todo)
 #                    without asking. Without it the installer asks when it can; a run that cannot ask, or PIBOLT_YES=1,
 #                    installs none. They are installed at the versions the release pins (its extensions.txt, covered by the
 #                    signed checksums), and only if the registry's tarball has the pinned integrity.
@@ -181,7 +182,7 @@ main() {
 	install_release
 	# PATH must keep working if compile or rollback swaps in a package without pi-start.
 	# (Not in Termux: pi-start is a static glibc program, and Android refuses a system call glibc makes as it starts.)
-	if { [ "$PLATFORM-$VARIANT" = linux-x64 ] || [ "$PLATFORM-$VARIANT" = linux-arm64 ]; } && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
+	if [ "${PIBOLT_NO_LAUNCHER:-0}" != 1 ] && { [ "$PLATFORM-$VARIANT" = linux-x64 ] || [ "$PLATFORM-$VARIANT" = linux-arm64 ]; } && [ -z "$TERMUX" ] && { [ -x "$INSTALL/$NAME/pi-start" ] || [ -f "$INSTALL/$NAME.start" ]; }; then
 		write_linux_start_command
 		build_command="$INSTALL/$NAME.start"
 		if [ "${PIBOLT_NO_PATH:-0}" = 1 ]; then installed_command="$build_command"; fi
@@ -1238,8 +1239,7 @@ path_hint() {
 # The last field matches other extensions of the same kind (an extended regular expression on `pi-bolt list`): one of those
 # registers the same tools, so Pi would refuse to load both. A local checkout counts too, by its folder's name.
 EXTENSIONS="opensec-pi-subagents:run specialized agents in separate sessions:subagents
-opensec-pi-todo:a todo list for the model, shown above the editor:rpiv-todo|pi-todo
-opensec-pi-fff:fast file and content search (find, grep, @-mentions):pi-fff"
+opensec-pi-todo:a todo list for the model, shown above the editor:rpiv-todo|pi-todo"
 
 # pin_of PACKAGE: the release's line for it in extensions.txt ("NAME VERSION sha512-..."); false if there is none.
 pin_of() { printf '%s\n' "${PINS:-}" | grep -m 1 "^$1 "; }
