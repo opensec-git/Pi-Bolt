@@ -119,7 +119,7 @@ describe("a new conversation", () => {
 		const t = await opened(settingsOf(CHOICE));
 		t.compose();
 		const made = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
-		// pi-ai clamps the level to the model at each request: written as chosen.
+		// The held provider clamps the level to the model as it sends a request: written as chosen.
 		assert.deepEqual(await t.agent(made.id), {
 			model: { provider: "provider-1", modelId: "m1" },
 			thinking: "high",
@@ -239,6 +239,18 @@ describe("a conversation's own choice", () => {
 		t.state.settings = settingsOf(null);
 		await t.settings.follow(context);
 		assert.equal((await t.agent(child)).model?.modelId, "m2");
+	});
+
+	it("is its owner's agent's model while its entry's is null", async () => {
+		const t = await opened(settingsOf(null));
+		t.compose();
+		const root = await t.durable.root(context);
+		const child = await subagentOf(t.durable);
+		await root.configure({ model: { provider: "provider-1", modelId: "m2" }, thinkingLevel: "low" }, context);
+		t.state.settings = settingsOf(null, new Map([[conversationKey(child), { model: null }]]));
+		await t.settings.follow(context);
+		const { model, thinking } = await t.agent(child);
+		assert.deepEqual([model?.modelId, thinking], ["m2", "low"], "the owner's model for a null row");
 	});
 
 	it("returns a conversation to the run settings when its own compaction is cleared (null); an absent one leaves it", async () => {
@@ -687,7 +699,7 @@ const member = (name: string) => ({ ...tool(name), callers: ["tools" as const] }
 
 describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 	/**
-	 * The subagent tools as the subagents plugin's part gives them, behind code mode: those every subagent keeps (send,
+	 * The subagent tools as the subagents plugin's part gives them, behind code mode: those a subagent keeps (send,
 	 * answer, list) and a main agent's one (spawn, `scope: "main"`) that never comes.
 	 */
 	const SUBAGENTS = defineExtension({
@@ -700,7 +712,7 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 			member("pi__subagents__tools__list"),
 		],
 	});
-	/** The subagent tools every subagent keeps, sorted. */
+	/** The subagent tools a subagent given any tool keeps, sorted. */
 	const SUBAGENT_TOOLS = ["pi__subagents__tools__answer", "pi__subagents__tools__list", "pi__subagents__tools__send"];
 	const SPAWN = "pi__subagents__tools__spawn";
 
@@ -795,7 +807,7 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 		assert.ok((await t.enabled(ROOT_CONVERSATION_ID)).includes(SPAWN), "the main conversation: no filter");
 	});
 
-	it("enables what it names, a namespace's tools, send, answer and list with code mode always; null everything but the main conversation's own", async () => {
+	it("enables what it names, a namespace's tools, send, answer and list with code mode; an empty one nothing; null everything but the main conversation's own", async () => {
 		const t = await opened(settingsOf(null));
 		install(t);
 		await t.durable.root(context);
@@ -833,11 +845,8 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 		assert.ok((await sections()).includes("codemode"), "and its section");
 		t.state.settings = own([]);
 		await t.settings.follow(context);
-		assert.deepEqual(
-			await t.enabled(sub),
-			["codemode", ...SUBAGENT_TOOLS],
-			"none: send, answer and list with code mode, never spawn",
-		);
+		assert.deepEqual(await t.enabled(sub), [], "none: nothing, no code mode, no messages");
+		assert.ok(!(await sections()).includes("codemode"), "nor its section");
 		t.state.settings = own(["pi__markdown_documents__document__read"]);
 		await t.settings.follow(context);
 		assert.deepEqual(

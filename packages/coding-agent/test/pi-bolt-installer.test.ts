@@ -203,6 +203,7 @@ describe("piBoltUpdateEnvironment", () => {
 			PIBOLT_CHANNEL: "beta",
 			PIBOLT_NPM_REGISTRY: "https://registry.test",
 			PIBOLT_CONNECTIONS: "2",
+			PIBOLT_NO_LAUNCHER: "1",
 			PIBOLT_EXTENSIONS: "no",
 			NOT_PIBOLT_VARIABLE: "kept",
 		};
@@ -224,6 +225,7 @@ describe("piBoltUpdateEnvironment", () => {
 			expect(env.PIBOLT_CHANNEL).toBe("beta");
 			expect(env.PIBOLT_NPM_REGISTRY).toBe("https://registry.test");
 			expect(env.PIBOLT_CONNECTIONS).toBe("2");
+			expect(env.PIBOLT_NO_LAUNCHER).toBe("1");
 			expect(env.PIBOLT_EXTENSIONS).toBe("no");
 			expect(env.NOT_PIBOLT_VARIABLE).toBe("kept");
 			expect(env.PATH).toBe(process.env.PATH);

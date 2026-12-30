@@ -10,11 +10,15 @@ Safari 26.2, Firefox 147 or newer), and says so in one without it.
 ```text
 pi-roam                 start the Pi's server in the background unless it runs; print its port (and, with a sign-in
                         plugin, an owner link)
+pi-roam login           get into the Pi, started unless it runs: sign it in to Radius, which opens it from any browser
+                        (--radius), or a fresh owner link for this machine (--link); asks which
+pi-roam logout          sign the running Pi out of Radius
 pi-roam server          run the server in the foreground
-pi-roam status          whether it runs: its port, pid, data directory, version, start time and session workers
+pi-roam status          whether it runs: its port, where it listens, pid, data directory, version, build, start time
+                        and session workers
 pi-roam stop            stop it; returns once it is gone (after --wait seconds, at least 1, it kills it and the workers
                         it names)
-pi-roam restart         stop, then start in the background
+pi-roam restart         stop, then start this build in the background, listening as before unless a listen flag is given
 pi-roam apply           build the plugins changed since the start or the last apply, roll them out, and name the base
                         files changed since the start ("restart needed": `pi-roam restart` applies them)
 pi-roam list            the Pis on this machine and their state (--json: as one JSON object, for the apps that read it)
@@ -76,6 +80,27 @@ through a short link to the data directory, in the user's temporary folder on ma
 (without it such a data directory is refused). A Pi listens on `pi.json`'s `port` when it names one; else every Pi but
 the default takes a free port at its first start and keeps it in its data directory (`port.json`). `--port <n>` names
 the port for one start.
+
+By default a Pi listens on 127.0.0.1 alone. For a reverse proxy on another machine or outside a container, `--host 0.0.0.0` (one
+start) or `pi.json`'s `"host": "0.0.0.0"` listens on every IPv4 interface, loopback included (no IPv6 listener yet).
+The admission is the same either way: a request on another address is admitted only for a host name the Pi allows
+(Public address's, `--public-host`), never as local, so `localhost` and an IP address you didn't list are refused.
+What that means for the setup:
+
+- Pi treats those requests as https and can't tell whether TLS was used: the proxy terminates TLS and passes the
+  browser's `Host` with its port, and WebSocket upgrades (`/chord`). Caddy does both as is; nginx needs
+  `proxy_set_header Host $http_host`, `proxy_http_version 1.1` and the `Upgrade` and `Connection` headers.
+- The hop from the proxy to Pi is clear text, sign-in tokens included: keep it on a private network or a tunnel
+  (WireGuard, SSH), never across one others can read.
+- A host name is no secret and no access control: anyone who reaches the port skips the proxy and whatever it checks
+  (a login, a client certificate, a rate limit). Firewall the port to the proxy.
+
+`--public-host <name>` admits one more host name, so the first sign-in works through the proxy before any is listed:
+the start prints the owner link at `https://<name>` too. It lasts through restarts until `pi-roam stop`, or a `pi-roam
+restart` with other listen flags; Public address's Settings show it among the other allowed names,
+and removing it there doesn't end it. Add it under Public address to keep it across starts. A start that asks a running
+Pi for a `--host` or `--public-host` it doesn't have is refused: restart it with them. `pi-roam status` says where it
+listens.
 
 **Config files** (`pi.json`, and the files plugins declare: `mcp.json`, `models.json`, `keybindings.json`) are read
 from the Pi's config folder and from the machine's device policy: `/etc/pi/<file>` then `/etc/pi/<stem>.d/*.json` on
@@ -226,7 +251,7 @@ first apply; a release records none, its code changes by an upgrade).
   fresh Pi's home, the Pi Roam intro, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop
   apps and the Radius shell, the script a page with no sign-in runs to tell its host, `signed-out.ts`, and the fixture
   every host's tests load, `spec/fixture/`); `coding` (the coding app and its workspace kinds);
-  `debug` (Session Info, off by default: a session's pane with its worker's overview, a trace of its runs, the prompt
+  `debug` (Session Info: a session's pane with its worker's overview, a trace of its runs, the prompt
   and context in effect, its live tasks and every document and entry it stores);
   `translations` (the built-in plugins' catalogs in other languages, one folder per language).
 - `test/`: tests of the base and of the whole (the topology of hosts in one process, end to end against real

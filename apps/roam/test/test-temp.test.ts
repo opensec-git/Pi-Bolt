@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -552,14 +553,18 @@ describe("which processes a run's end takes", () => {
 				[917, { args: [...copy.slice(0, -1), "status"] }],
 				[918, { args: release }],
 				[919, { args: [...release.slice(0, 4), join(sep, "other", "dist", "pi-roam.js"), "server"] }],
+				[920, { args: [...release, "--host", "0.0.0.0", "--public-host", "pi.example.com:8443"] }],
+				[921, { args: [...release.slice(0, 6), "--public-host", "pi.example.com", "--host", "0.0.0.0"] }],
+				[922, { args: [...release, "--host", "192.168.1.5"] }],
+				[923, { args: [...release, "--other", "x"] }],
 			]),
 		);
 		assert.deepEqual(endRun(run, { table: processes, graceMs: 0 }), []);
 		assert.deepEqual(
 			processes.sent.map(([pid]) => pid).sort(),
-			[905, 907, 908, 909, 912, 918],
+			[905, 907, 908, 909, 912, 918, 920],
 			"a mention (args, OLDPWD/PWD, a longer folder's name, another job mark), a terminal, a copy of another " +
-				"folder, a command shaped otherwise: none",
+				"folder, a command shaped otherwise (flags out of order, a value or a flag the start never hands): none",
 		);
 		assert.equal(existsSync(run), false);
 	});
@@ -687,6 +692,21 @@ describe("which processes a run's end takes", () => {
 			rmSync(run, { recursive: true, force: true });
 		}
 	});
+
+	it(
+		"a folder a killed test left read-only goes too",
+		{ skip: process.getuid?.() === 0 && "root writes anywhere" },
+		() => {
+			const run = folder();
+			const kept = join(run, "data", "plugin-sources");
+			mkdirSync(join(kept, "quiz"), { recursive: true });
+			writeFileSync(join(kept, "quiz", "plugin.json"), "{}");
+			chmodSync(join(kept, "quiz"), 0o500);
+			chmodSync(kept, 0o500);
+			assert.deepEqual(endRun(run, { table: table(new Map()), graceMs: 0 }), []);
+			assert.equal(existsSync(run), false);
+		},
+	);
 
 	it("a folder whose processes can't be told stays", () => {
 		const run = folder();

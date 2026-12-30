@@ -4,7 +4,8 @@
 // nothing; a start runs in the states listed, is asked for anew from every settled state, and is the same start while
 // one runs; every other event in every state changes nothing. A stop runs `pi-roam stop` from every settled state of a
 // bundle with a payload and ends stopped whatever it said; neither a start nor a stop is asked anew while one runs; a
-// Pi left switched off is stopped from the launch.
+// Pi left switched off is stopped from the launch. A running Pi is compared with the bundle's build; an older one is
+// outdated and restarted, by `pi-roam restart` through the start's steps, only when asked.
 
 import Foundation
 import Testing
@@ -41,6 +42,7 @@ import Testing
 			(.idle, [], payload, false),
 			(.checking, [.startAsked], payload, true),
 			(.attached, [.startAsked, .asked(answered: true)], payload, false),
+			(.outdated, [.startAsked, .asked(answered: true), .compared(older: true)], payload, false),
 			(.unavailable, [.startAsked, .asked(answered: false)], nil, false),
 			(.copying, [.startAsked, .asked(answered: false)], payload, true),
 			(
@@ -66,6 +68,8 @@ import Testing
 		("startAsked", .startAsked), ("answered", .asked(answered: true)), ("unanswered", .asked(answered: false)),
 		("copied", .copied(copy, environment: environment)), ("warmed", .warmed), ("startEnded", .startEnded),
 		("failed", .failed(.timedOut)), ("stopAsked", .stopAsked), ("stopEnded", .stopEnded), ("leftOff", .leftOff),
+		("older", .compared(older: true)), ("notOlder", .compared(older: false)), ("gone", .gone),
+		("restartAsked", .restartAsked), ("seenStopped", .seen(running: false)),
 	]
 
 	@Test func everyStateIsReachedAsListed() {
@@ -94,10 +98,67 @@ import Testing
 		}
 	}
 
-	@Test func aRunningPiIsUsedAsItIs() {
+	@Test func aRunningPiIsUsedAsItIsAndComparedWithTheBundlesBuild() {
 		let (machine, effects) = Self.taking([.startAsked, .asked(answered: true)])
 		#expect(machine.state == .attached)
+		#expect(effects == [.compare(payload: Self.payload)])
+	}
+
+	@Test func aRunningPiIsComparedWithNothingInABundleWithoutAPayload() {
+		let (machine, effects) = Self.taking([.startAsked, .asked(answered: true)], payload: nil)
+		#expect(machine.state == .attached)
 		#expect(effects == [])
+	}
+
+	@Test func anOutdatedPiIsRestartedOnlyWhenAskedOnceTheNewRuntimeIsReady() {
+		var (machine, effects) = Self.taking([.startAsked, .asked(answered: true), .compared(older: true)])
+		#expect(machine.state == .outdated)
+		#expect(effects == [], "it waits for the person")
+		effects = machine.take(.restartAsked)
+		#expect(machine.state == .copying)
+		#expect(effects == [.copy(payload: Self.payload)])
+		effects = machine.take(.copied(Self.copy, environment: Self.environment))
+		#expect(effects == [.warm(Self.copy)])
+		effects = machine.take(.warmed)
+		#expect(machine.state == .starting)
+		#expect(effects == [.restart(Self.copy, environment: Self.environment)])
+		_ = machine.take(.startEnded)
+		#expect(machine.state == .started)
+	}
+
+	@Test func aPiSeenRunningIsComparedInEverySettledStateButOneThePersonStopped() {
+		for (state, events, payload, starting) in Self.states {
+			var (machine, _) = Self.taking(events, payload: payload)
+			let compared = !starting && ![.stopping, .stopped, .unavailable].contains(state)
+			#expect(
+				machine.take(.seen(running: true)) == (compared ? [.compare(payload: Self.payload)] : []), "\(state)")
+			#expect(machine.state == state)
+			_ = machine.take(.compared(older: true))
+			#expect((machine.state == .outdated) == compared, "from \(state), a failed restart among them")
+		}
+	}
+
+	@Test func anOutdatedPiThatSomeoneElseReplacedOrStoppedIsOutdatedNoMore() {
+		let outdated: [LocalPiMachine.Event] = [.startAsked, .asked(answered: true), .compared(older: true)]
+		#expect(Self.taking(outdated + [.compared(older: false)]).0.state == .attached)
+		#expect(Self.taking(outdated + [.seen(running: false)]).0.state == .stopped)
+	}
+
+	@Test func aRestartOfAPiThatRunsNoMoreLeavesItStopped() {
+		let (machine, effects) = Self.taking([
+			.startAsked, .asked(answered: true), .compared(older: true), .restartAsked,
+			.copied(Self.copy, environment: Self.environment), .warmed, .gone,
+		])
+		#expect(machine.state == .stopped)
+		#expect(effects == [])
+	}
+
+	@Test func aStartAfterARestartIsAStartAgain() {
+		let (_, effects) = Self.taking([
+			.startAsked, .asked(answered: true), .compared(older: true), .restartAsked, .failed(.copy), .startAsked,
+			.asked(answered: false), .copied(Self.copy, environment: Self.environment), .warmed,
+		])
+		#expect(effects == [.start(Self.copy, environment: Self.environment)])
 	}
 
 	@Test func withNoPiTheRuntimeIsCopiedItsNodeRunOnceThenPiRoamStartedInTheLoginEnvironment() {
@@ -117,7 +178,7 @@ import Testing
 
 	@Test func eachStepsFailureEndsTheStartWithIt() {
 		let failures: [LocalPiFailure] = [
-			.copy, .node, .notSpawned, .timedOut,
+			.copy, .node, .notSpawned, .timedOut, .notAnswering,
 			.roam(line: "pi-roam: it exited; see /tmp/server.log", log: URL(filePath: "/tmp/server.log")),
 		]
 		for (state, events, payload, starting) in Self.states where starting && state != .checking {
@@ -135,6 +196,7 @@ import Testing
 		(.node, "Pi's Node couldn't run."),
 		(.notSpawned, "Pi's start command couldn't be run."),
 		(.timedOut, "Pi took too long to start."),
+		(.notAnswering, "Pi isn't answering."),
 		(
 			.roam(line: "pi-roam: it exited; see /tmp/server.log", log: URL(filePath: "/tmp/server.log")),
 			"pi-roam: it exited; see /tmp/server.log"
@@ -195,6 +257,9 @@ import Testing
 			"idle stopAsked", "attached stopAsked", "started stopAsked", "failed: copy stopAsked", "stopped stopAsked",
 			"stopping stopEnded", "idle leftOff",
 			"checking answered", "checking unanswered",
+			"idle older", "attached older", "started older", "failed: copy older", "outdated notOlder", "starting gone",
+			"outdated seenStopped", "outdated restartAsked",
+			"outdated startAsked", "outdated stopAsked",
 			"copying copied", "warming \(Self.copy.key) warmed", "starting startEnded",
 			"copying failed", "warming \(Self.copy.key) failed", "starting failed",
 		]

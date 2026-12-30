@@ -20,7 +20,7 @@ if os.name != "nt":
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGES = ("opensec-pi-subagents", "opensec-pi-todo", "opensec-pi-fff")
+PACKAGES = ("opensec-pi-subagents", "opensec-pi-todo")
 
 
 def run_in_terminal(command, cwd, env, typed, timeout=10):
@@ -205,6 +205,7 @@ if [ "$1" = install ]; then exit "$INSTALL_STATUS"; fi
             binary.chmod(0o755)
             installer = (ROOT / "install.sh").read_text()
             self.assertTrue(installer.rstrip().endswith('main "$@"'))
+            # (PINS has opensec-pi-fff, as releases before it was dropped do: it is not offered from them either.)
             # Load the real installer functions without installing the executable itself.
             functions = installer.rsplit('main "$@"', 1)[0]
             runner = root / "offer.sh"

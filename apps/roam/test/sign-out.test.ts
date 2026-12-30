@@ -3,6 +3,7 @@
 // tab kept meanwhile stays; the sign-in ended is the one the page started with, also when another tab replaced or
 // forgot the stored token before the click. (A refused or unreachable sign-out: `plugins/chrome/test/account.test.ts`.)
 // Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// roam-test: service worker (the page reloaded after sign-out)
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -100,13 +101,14 @@ describe("signing the page out", { skip: BROWSER_SKIP }, () => {
 		await signedIn(async (page) => {
 			const [mine] = await left(page);
 			const other = await anotherTab(page);
+			// The mark goes with this document: the wait below holds until the page loaded again.
 			await page.browser.evaluate(
-				`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(other.token)})`,
+				`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(other.token)}); window.beforeSignOut = true`,
 			);
 			await signOut(page);
 			// The page loads again on the other tab's sign-in, which stays; the page's own ended.
 			await page.browser.wait(
-				`document.querySelector("[data-account]") !== null && ${TOKEN} === ${JSON.stringify(other.token)}`,
+				`window.beforeSignOut === undefined && document.querySelector("[data-account]") !== null && ${TOKEN} === ${JSON.stringify(other.token)}`,
 			);
 			assert.notEqual(mine, other.signIn);
 			assert.deepEqual(await left(page), [other.signIn]);

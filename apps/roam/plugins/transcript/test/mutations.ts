@@ -17,8 +17,8 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const T = "plugins/transcript";
 const PAGE = [`${T}/test/transcript-view.test.ts`];
-const PAGE_STAND_INS = [`${T}/test/transcript-view.stand-ins.test.tsx`];
-const COMPOSER_STAND_INS = [`${T}/test/composer.stand-ins.test.tsx`];
+const TRANSCRIPT_COMPONENT = [`${T}/test/transcript-view.component.test.tsx`];
+const COMPOSER_COMPONENT = [`${T}/test/composer.component.test.tsx`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
@@ -108,8 +108,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "following, a resize (a viewport made smaller, a row grown) pins the end before the frame paints",
 		file: `${T}/list/plain-list.tsx`,
-		find: '\t\t\tif (s.owner.kind === "end") pin();\n\t\t\telse keepRow();\n\t\t});',
-		replace: "\t\t\tkeepRow();\n\t\t});",
+		find: '\t\t\tif (s.owner.kind === "end") pin();\n\t\t\telse keepRow();\n\t\t\tsawHeights(element, s);\n\t\t});',
+		replace: "\t\t\tkeepRow();\n\t\t\tsawHeights(element, s);\n\t\t});",
 		tests: PAGE,
 		fails: "frames short of the end",
 	},
@@ -205,7 +205,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/draft.ts`,
 		find: "restored.splice(at === -1 ? restored.length : at, 0, { send, message });",
 		replace: "restored.splice(0, 0, { send, message });",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "third unsent",
 	},
 	{
@@ -213,7 +213,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/session-composer.tsx`,
 		find: 'if (hold.kind !== "ready" || restore === undefined) return null;',
 		replace: "if (restore === undefined) return null;",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "no composer while it loads",
 	},
 	{
@@ -221,7 +221,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/draft.ts`,
 		find: "const at = restored.findIndex((each) => each.send > send);",
 		replace: "const at = -1;",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "the refusals back in the order sent",
 	},
 	{
@@ -229,7 +229,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/draft.ts`,
 		find: "const after = afterLines(draft.value, draft.restored);",
 		replace: "const after = draft.restored.length === 0 ? draft.value : undefined;",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "an edit kept the refusals in the order sent",
 	},
 	{
@@ -237,7 +237,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/draft.ts`,
 		find: "for (let index = 0; index < segment.length; index++) if (!word(segment.charAt(index))) return undefined;",
 		replace: "for (const char of segment) if (!word(char)) return undefined;",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "an emoji kept the refusals in the order sent",
 	},
 	{
@@ -245,7 +245,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/draft.ts`,
 		find: "const restored = after === undefined ? [] : [...draft.restored];",
 		replace: "const restored = [...draft.restored];",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "an edited refused send became the person's text",
 	},
 	{
@@ -275,17 +275,25 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an input method's Escape is its own",
 		file: `${T}/composer.tsx`,
-		find: "|| event.nativeEvent.isComposing || event.defaultPrevented",
-		replace: "|| event.defaultPrevented",
+		find: "|| isComposing || keyCode === 229 || event.defaultPrevented",
+		replace: "|| keyCode === 229 || event.defaultPrevented",
 		tests: [`${T}/test/composer.test.ts`],
 		fails: "an input method's Escape stops nothing",
+	},
+	{
+		rule: "the press that ends an input method's composition is its own",
+		file: `${T}/composer.tsx`,
+		find: "native.isComposing || native.keyCode === 229",
+		replace: "native.isComposing",
+		tests: [`${T}/test/composer-keys.test.tsx`],
+		fails: "left to the input method",
 	},
 	{
 		rule: "Escape stops only while nothing is written",
 		file: `${T}/composer.tsx`,
 		find: "if (stop === undefined || !empty) return;",
 		replace: "if (stop === undefined) return;",
-		tests: COMPOSER_STAND_INS,
+		tests: COMPOSER_COMPONENT,
 		fails: "Escape stops nothing",
 	},
 	{
@@ -383,7 +391,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/user-row.tsx`,
 		find: 'if (!parts.some((part) => part.kind === "quote")) return',
 		replace: "if (true) return",
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "the quote in plain text",
 	},
 	{
@@ -391,7 +399,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/transcript-view.tsx`,
 		find: 'role="progressbar"',
 		replace: 'role="status"',
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "the skeleton: a progress bar of three questions and answers",
 	},
 	{
@@ -399,7 +407,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/answer-row.tsx`,
 		find: 'data-transcript-answer={props.final ? "final" : "note"}',
 		replace: 'aria-roledescription="message"\n\t\t\tdata-transcript-answer={props.final ? "final" : "note"}',
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "an answer is no Message",
 	},
 	{
@@ -463,7 +471,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/conversation-model.ts`,
 		find: '#state: ModelState = "waiting";',
 		replace: '#state: ModelState = "ready";',
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 	},
 	{
 		rule: "ERNDL-1485: the reader's own message is theirs, by the author's id",
@@ -486,7 +494,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/content.ts`,
 		find: "return { author, content: saidParts(content as Exclude<Content, string>, entry), mentions };",
 		replace: "return { author, content: content as Content, mentions };",
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "each message by its sender, the sender block never shown",
 	},
 	{
@@ -502,7 +510,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/user-row.tsx`,
 		find: "{own ? <Message.Status /> : null}",
 		replace: "<Message.Status />",
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "nobody else's has it",
 	},
 	{
@@ -510,7 +518,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/live-rows.tsx`,
 		find: "\treturn sameAuthor(saidOf(queued.entry, queued.content).author, inputAuthor(next.entry));",
 		replace: "\treturn true;",
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "a note at the end of each sender's run",
 	},
 	{
@@ -526,7 +534,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/entry-row.tsx`,
 		find: "sender={SOMEONE}",
 		replace: 'sender={{ kind: "reader" }}',
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "each by a person the transcript does not know",
 	},
 	{
@@ -534,7 +542,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/live-rows.tsx`,
 		find: "queued.entry !== undefined && author === undefined ? SOMEONE : ",
 		replace: "",
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "each by a person the transcript does not know",
 	},
 	{
@@ -598,7 +606,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows/user-row.tsx`,
 		find: "where !== undefined && mentions.some((mention) => inQuote(mention, part.lines))",
 		replace: "false",
-		tests: [`${T}/test/mention-chip.stand-ins.test.tsx`],
+		tests: [`${T}/test/mention-chip.component.test.tsx`],
 		fails: "[data-transcript-quoted] [data-mention-type",
 	},
 	{
@@ -631,7 +639,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "const slots = props.slots ?? ALL_SLOTS;",
 		replace:
 			'const slots = props.slots ?? (props.where.session === undefined ? ["footer", "suggestions"] : ALL_SLOTS);',
-		tests: [`${T}/test/composer-buttons.stand-ins.test.tsx`],
+		tests: [`${T}/test/composer-buttons.component.test.tsx`],
 		fails: '[data-composer-field] [data-probe-button="voice"]',
 	},
 	{
@@ -639,7 +647,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/answer-markdown.tsx`,
 		find: "if (url?.origin !== location.origin) return address;",
 		replace: "return address;",
-		tests: [`${T}/test/markdown.stand-ins.test.tsx`],
+		tests: [`${T}/test/markdown.test.tsx`],
 		fails: "an own link under the link base",
 	},
 	{
@@ -664,7 +672,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/rows.ts`,
 		find: 'const key = afterKey("cmp", rows.at(-1)!.key);',
 		replace: 'const key = "m:" + String(entry.id);',
-		tests: PAGE_STAND_INS,
+		tests: TRANSCRIPT_COMPONENT,
 		fails: "the same element",
 	},
 	{
@@ -706,7 +714,7 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "return written;",
 		tests: [`${T}/test/results-row.test.tsx`],
 		// No chip ever comes: the case waits for it until its timeout.
-		fails: "test timed out",
+		fails: "expected: 3",
 	},
 	{
 		rule: "a failed call's error is never colored as its output's language",
@@ -769,7 +777,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/model-choice.ts`,
 		find: "const { overlap } = useAction();",
 		replace: "const { run: overlap } = useAction();",
-		tests: [`${T}/test/model-choice.stand-ins.test.tsx`],
+		tests: [`${T}/test/model-choice.component.test.tsx`],
 		fails: "the second pick went with the first still out",
 	},
 	{
@@ -786,7 +794,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "slot.read().some((each) => each.area === area && each.conversation === conversation && each.run === run)",
 		replace: "slot.read().some((each) => each.conversation === conversation && each.run === run)",
 		tests: [`${T}/test/steps-shown.test.tsx`],
-		fails: 'marks("a"), "true false"',
+		fails: 'expected: "true false"',
 	},
 	{
 		rule: "ERNDL-1789: a steps view sets its entry without following the slot",
@@ -834,7 +842,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/session-view.tsx`,
 		find: "\tuseHeld(SessionPresence, { session }, NO_READ);\n",
 		replace: "",
-		tests: [`${T}/test/session-view.stand-ins.test.tsx`],
+		tests: [`${T}/test/session-view.component.test.tsx`],
 		fails: "the session's presence held by the view",
 	},
 	{
@@ -932,6 +940,38 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "\t\t\t\t\t\treturn pendingOf(job);",
 		tests: [`${T}/test/uploads.test.tsx`],
 		fails: "out of this draft once handed over",
+	},
+	{
+		rule: "a layout's move (a clamp to a taller viewport's end) doesn't leave the end the list follows",
+		file: `${T}/list/plain-list.tsx`,
+		find: "!atEnd && (unpinned || moved)) pin();",
+		replace: "!atEnd && unpinned) pin();",
+		tests: [`${T}/test/plain-list.test.tsx`],
+		fails: "at the end again",
+	},
+	{
+		rule: "a move up soon after a change of heights, within it and a viewport (WebKit's scrolling thread), doesn't leave the end",
+		file: `${T}/list/plain-list.tsx`,
+		find: "\t\t\telement.clientHeight !== s.lastClient ||\n\t\t\t(performance.now() - s.changedAt < SETTLE_MS && up <= Math.min(s.changedBy, element.clientHeight));",
+		replace: "\t\t\telement.clientHeight !== s.lastClient;",
+		tests: [`${T}/test/plain-list.test.tsx`],
+		fails: "at the end again",
+	},
+	{
+		rule: "where a glide keeps no row (WebKit), rows are drawn above only at rest",
+		file: `${T}/list/plain-list.tsx`,
+		find: "if (!waits) drawFrom(s.from - STEP_ROWS);",
+		replace: "drawFrom(s.from - STEP_ROWS);",
+		tests: PAGE,
+		fails: "no row drawn above while the reader moves the list",
+	},
+	{
+		rule: "a finger that moved is no tap: a quick flick's glide holds the writes",
+		file: `${T}/list/gesture.ts`,
+		find: "if (this.#down) this.#movedDown = true;\n\t}\n\n\t/** It lifted",
+		replace: "}\n\n\t/** It lifted",
+		tests: [`${T}/test/gesture.test.ts`],
+		fails: "the glide coming up is the reader's",
 	},
 ];
 

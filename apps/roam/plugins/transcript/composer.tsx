@@ -27,6 +27,7 @@ import {
 	useMessageText,
 	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
+import { mayTakeFocus } from "@earendil-works/pi-roam/v1/web/kit";
 import { MentionTypes, pastedMentionParts } from "@earendil-works/pi-roam/v1/web/mentions";
 import {
 	type KeyboardEvent,
@@ -237,9 +238,10 @@ function PersonComposer(props: ComposerProps & { readonly person: PersonId }) {
 	const onPromptKey = useCallback(
 		(event: KeyboardEvent<HTMLDivElement>) => {
 			const native = event.nativeEvent;
-			// An input method's keys are its own, and an open list at the caret takes Enter first.
-			if (native.isComposing || event.defaultPrevented || event.currentTarget.hasAttribute("data-popup-open"))
-				return;
+			// An input method's keys are its own (229: WebKit can deliver the one that ends a composition with `isComposing`
+			// false), and an open list at the caret takes Enter first.
+			if (native.isComposing || native.keyCode === 229 || event.defaultPrevented) return;
+			if (event.currentTarget.hasAttribute("data-popup-open")) return;
 			const chat = latest.current.props.chat;
 			const queue = isQueue(native);
 			// Send and Queue first: a person who moved Send onto Send other's key sends with it.
@@ -514,10 +516,8 @@ const DraftRoot = memo(function DraftRoot(props: {
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: focused once, when the composer comes.
 	useEffect(() => {
-		// Never raise a touch keyboard unasked or interrupt a field (or a control still loading its action)
-		// the person focused while the conversation was opening.
-		if (props.touch || document.activeElement?.matches('input, textarea, [aria-busy="true"]')) return;
-		actions.current?.focus({ at: "end" });
+		// The reader may already be using another control by the time the conversation arrives.
+		if (!props.touch && mayTakeFocus()) actions.current?.focus({ at: "end" });
 	}, []);
 	// Around the root: Elanor renders the chips beside its children, inside its own contexts only.
 	return (
@@ -585,7 +585,8 @@ function StoppingPanel({
 				if (!event.currentTarget.contains(event.relatedTarget)) onFocus();
 			}}
 			onKeyDown={(event) => {
-				if (!isStop(event.nativeEvent) || event.nativeEvent.isComposing || event.defaultPrevented) return;
+				const { isComposing, keyCode } = event.nativeEvent;
+				if (!isStop(event.nativeEvent) || isComposing || keyCode === 229 || event.defaultPrevented) return;
 				if (stop === undefined || !empty) return;
 				event.preventDefault();
 				stop();

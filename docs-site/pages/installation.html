@@ -1,4 +1,4 @@
-<!-- {"title": "Installation", "description": "Install Pi-Bolt on Linux, macOS, Windows or Android with the installer, Homebrew, Scoop, mise or npm, choose a build, verify it, update and uninstall."} -->
+<!-- {"title": "Installation", "description": "Install Pi-Bolt on Linux, macOS, Windows or Android with the installer, Homebrew, Scoop, mise, Nix or npm, choose a build, verify it, update and uninstall."} -->
 <p class="eyebrow">Get started</p>
 <h1>Installation</h1>
 <p class="lede">Install Pi-Bolt with one command. The installer downloads the release for your system, checks its checksum and
@@ -63,6 +63,20 @@ platforms.linux-arm64 = { rename_exe = { pi = "pi-bolt" }, filter_bins = "pi-bol
       It installs the default build of the latest release, checked against the digest GitHub reports for it, renames the
       launcher <code>pi</code> to <code>pi-bolt</code>, and puts only <code>pi-bolt</code> on your PATH. For the JIT build, use
       the installer.</p>
+  </div>
+  <div data-tab="nix" data-title="Nix">
+<pre data-label="Terminal"><span class="p">$ </span>nix run github:opensec-git/Pi-Bolt               <span class="c"># try it</span>
+<span class="p">$ </span>nix profile install github:opensec-git/Pi-Bolt   <span class="c"># install it</span></pre>
+<pre data-label="flake.nix">inputs.pi-bolt.url = "github:opensec-git/Pi-Bolt";
+# then, in a NixOS or Home Manager module's packages:
+inputs.pi-bolt.packages.${pkgs.stdenv.hostPlatform.system}.default</pre>
+    <p>On macOS on Apple silicon and on Linux (x86-64 and ARM64), with
+      <a href="https://wiki.nixos.org/wiki/Flakes">flakes</a> turned on. The flake packages the release's own builds, each checked
+      against the hash in <a href="https://github.com/opensec-git/Pi-Bolt/blob/pi-bolt/nix/release.json">nix/release.json</a>,
+      and builds nothing from source. <code>#jit</code> is the JIT build, and on x86-64 <code>#baseline</code> is the build for
+      CPUs without AVX2. <code>overlays.default</code> adds <code>pkgs.pi-bolt</code>; its other builds are
+      <code>pkgs.pi-bolt.override { variant = "jit"; }</code>. <code>pi-bolt compile</code> needs an installation the installer
+      made.</p>
   </div>
 </div>
 
@@ -158,8 +172,9 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
   says so and changes nothing, and <code>--rollback</code> is not available. With Scoop, run <code>scoop update pi-bolt</code>,
   and <code>scoop reset pi-bolt@&lt;version&gt;</code> to go back to a version Scoop still keeps. With mise, run
   <code>mise upgrade --bump github:opensec-git/Pi-Bolt</code>, and <code>mise use -g github:opensec-git/Pi-Bolt@&lt;version&gt;</code>
-  for another version. <code>pi-bolt update</code> and <code>--rollback</code> give these commands for a Pi-Bolt that Scoop or
-  mise installed, and change nothing. Running the installer again also updates.</p>
+  for another version. With Nix, run <code>nix profile upgrade Pi-Bolt</code>, or update the flake input and rebuild if your
+  configuration installs it, and <code>nix profile rollback</code> to go back. <code>pi-bolt update</code> and
+  <code>--rollback</code> give these commands for a Pi-Bolt that Scoop, mise or Nix installed, and change nothing. Running the installer again also updates.</p>
 <p>Automatic updates are off unless you turn them on, in <code>/settings</code> (<strong>Automatic updates</strong>) or with
   <code>"piBolt": { "autoUpdate": true }</code> in <code>~/.pi/agent/settings.json</code>; a project's settings cannot turn them
   on. An interactive session of an installation the installer made then looks for a new release on its channel after it has
@@ -170,7 +185,7 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
   release starts next time,
   and the session shows one line when it is installed, or the reason when it could not be (the output is in
   <code>~/.pi-bolt/auto-update.log</code>). <code>pi-bolt -p</code>, RPC and ACP never update, nor does an installation that npm,
-  Homebrew, Scoop or mise manage. <code>PIBOLT_NO_AUTO_UPDATE=1</code> turns automatic updates off whatever the setting says, as
+  Homebrew, Scoop, mise or Nix manage. <code>PIBOLT_NO_AUTO_UPDATE=1</code> turns automatic updates off whatever the setting says, as
   do <code>PI_SKIP_VERSION_CHECK</code> and <code>PI_OFFLINE</code>.</p>
 <p>An npm install is updated with npm: <code>npm install -g --allow-scripts=pi-bolt pi-bolt@latest</code> (with Bun,
   <code>bun add -g --trust pi-bolt@latest</code>). For it, <code>pi-bolt update</code> asks the npm registry for the version of
@@ -185,7 +200,8 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
 <p>Run the installer again and choose <strong>uninstall</strong>. It removes the Pi-Bolt builds from <code>~/.pi-bolt</code>, the
   one kept for a rollback among them, and the <code>pi-bolt</code> link. With npm, run <code>npm uninstall -g pi-bolt</code>, then delete <code>~/.pi-bolt/npm</code>,
   where the npm package keeps the release it downloaded. With Homebrew, run <code>brew uninstall pi-bolt</code>; with Scoop,
-  <code>scoop uninstall pi-bolt</code>; with mise, <code>mise unuse -g github:opensec-git/Pi-Bolt</code>.</p>
+  <code>scoop uninstall pi-bolt</code>; with mise, <code>mise unuse -g github:opensec-git/Pi-Bolt</code>;
+  with Nix, <code>nix profile remove Pi-Bolt</code>.</p>
 <p>Your Pi configuration in <code>~/.pi/agent</code> belongs to Pi and is not removed.</p>
 
 <h2>Manual download</h2>
@@ -225,6 +241,7 @@ npm install -g --allow-scripts=pi-bolt pi-bolt</pre>
     <tr><td><code>PIBOLT_INSTALL</code></td><td>Where to install. Default: <code>~/.pi-bolt</code> (Windows: <code>%USERPROFILE%\.pi-bolt</code>).</td></tr>
     <tr><td><code>PIBOLT_BIN_DIR</code></td><td>macOS and Linux: where to link <code>pi-bolt</code>. Default: <code>~/.local/bin</code>.</td></tr>
     <tr><td><code>PIBOLT_NO_PATH=1</code></td><td>Windows: do not add Pi-Bolt to your PATH.</td></tr>
+    <tr><td><code>PIBOLT_NO_LAUNCHER=1</code></td><td>Linux: link <code>pi-bolt</code> directly to <code>pi</code> instead of through the <code>.start</code> launcher (for terminals that require a direct executable).</td></tr>
     <tr><td><code>PIBOLT_YES=1</code></td><td>Do not ask: take the default action, install no extensions and add nothing to Paseo (unless <code>PIBOLT_EXTENSIONS</code> or <code>PIBOLT_PASEO</code> is <code>yes</code>), and do not offer to start Pi-Bolt.</td></tr>
     <tr><td><code>PIBOLT_EXTENSIONS</code></td><td><code>yes</code> or <code>no</code>: whether to install OpenSec's optional extensions without asking.</td></tr>
     <tr><td><code>PIBOLT_PASEO</code></td><td>macOS and Linux: <code>yes</code> or <code>no</code>: whether to add Pi-Bolt as a <a href="integrations.html#paseo">Paseo</a> provider without asking, where Paseo is installed.</td></tr>

@@ -1,4 +1,5 @@
-// The `pi-roam` command as a user runs it: launched from source as processes of its own, on a temporary home with no
+// The `pi-roam` command as a user runs it. Plain cases use the packed release, except for one run per command
+// from source. Checkouts, restarts and edited copies always run from source. Each has a temporary home with no
 // `XDG_*` variables (a Pi's files live where this system puts each kind, `piDirsIn`; the default one is `default`; a
 // `--dir` Pi keeps all of it in its directory; `pi-roam paths` says where), each case with its own Pi. The command asks
 // the server and its supervisor over their sockets in the data directory; the cases include what a crash leaves behind,
@@ -9,6 +10,7 @@
 // cases run in parallel: each has its own home, so nothing but the machine is shared. Slow cases wait out the
 // supervisor's 1 s (then 2 s) after a crash or failed start, the sockets' 10 s take guard or 5 s unanswered ask, a
 // stop's 1 s --wait, or SQLite's 5 s busy wait.
+// roam-test: parts 6 (70 cases, a Pi or more launched in most)
 // roam-test: heavy (launches a copy of Pi Roam or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
@@ -28,16 +30,17 @@ import {
 	symlink,
 	writeFile,
 } from "node:fs/promises";
+import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { availableParallelism } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it as each, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { encodeSnapshot } from "@earendil-works/chord/sync";
-import { processLock } from "@earendil-works/chord/workers/child";
+import { processLock } from "@earendil-works/chord/workers";
 import {
 	type Host,
 	type KindName,
@@ -57,33 +60,54 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { testServer, within } from "@earendil-works/pi-roam/v1/testing";
 import { FAILED_STARTS, RESTART_EXIT, serverLog } from "../src/files.ts";
-import { COMMAND, SUPERVISOR } from "../src/install.ts";
+import { COMMAND, filesOf, SUPERVISOR } from "../src/install.ts";
 import { pipeOf } from "../src/local-pipe.ts";
 import { ASK_MS, askServer, exchange, serverSocket, supervisorSocket, takeSocket } from "../src/local-socket.ts";
 import { lastStartFailure } from "../src/start-result.ts";
 import { ThingsStore } from "../src/things/contract.server.ts";
 import { copyApp } from "./copied.ts";
+import { packed } from "./packed.ts";
 import { storeWithWriter } from "./store-with-writer.ts";
 import { supervisedPi } from "./supervised.ts";
 import {
 	alive,
 	envWithHome,
+	homeEnv,
 	launchPi,
 	manifestOf,
+	OTHER_ADDRESS,
 	PROBE,
 	piDirsIn,
 	pisDirsIn,
 	REQUIRED_BUILT_INS,
 	startOf,
+	statusAt,
 	temporaryHome,
 	written,
 } from "./support.ts";
+import { inParts } from "./test-part.ts";
 import { eventually } from "./until.ts";
+
+const it = inParts(each);
 
 const run = promisify(execFile);
 
 /** What `pi-roam` printed and its exit code. */
 type Ran = { readonly code: number; readonly out: string };
+
+/** The status of the owner link's post of `token` to `address`:`port` as the page at `https://<host>` sends it. */
+function ownerPost(address: string, port: number, host: string, token: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const headers = { host, origin: `https://${host}`, "content-type": "application/json" };
+		const path = "/_pi-roam/sign-in/owner/";
+		const sent = request({ host: address, port, path, method: "POST", headers }, (answer) => {
+			answer.resume();
+			resolve(String(answer.statusCode));
+		});
+		sent.on("error", reject);
+		sent.end(JSON.stringify({ token }));
+	});
+}
 
 /**
  * A temporary home for the case `t`, removed after it with every Pi the case left running stopped: `roam(...args)` runs
@@ -91,12 +115,17 @@ type Ran = { readonly code: number; readonly out: string };
  * process `pids()` named is killed after the case too, if it is still the same process (its start time): a case that
  * failed (or a mutated server that does not obey `pi-roam stop`) leaves nothing behind, and no other process is hit.
  */
-async function homeOf(t: TestContext) {
+async function homeOf(t: TestContext, layout: "source" | "release" = "source") {
+	// The mutation runner edits a source copy for each rule; it has no shared release.
+	const command =
+		layout === "release" && process.env.PI_ROAM_TEST_JOB !== undefined
+			? filesOf(join(await packed(), "dist", "main.js")).command
+			: COMMAND;
 	const home = await temporaryHome("pi-roam-home-");
 	const env = envWithHome(home);
 	const roam = async (...args: string[]): Promise<Ran> => {
 		try {
-			const { stdout } = await run(process.execPath, [...COMMAND, ...args], { env, timeout: 60_000 });
+			const { stdout } = await run(process.execPath, [...command, ...args], { env, timeout: 60_000 });
 			return { code: 0, out: stdout };
 		} catch (error) {
 			const failed = error as { readonly code?: number; readonly stdout?: string; readonly stderr?: string };
@@ -513,6 +542,27 @@ describe("the pi-roam command", { concurrency }, () => {
 		assert.match(after.out, /not running/);
 	});
 
+	it("gets into a Pi with `pi-roam login`: starts it, a fresh link each time, a flag wanted without a terminal", async (t) => {
+		const { roam } = await homeOf(t);
+		const link = /^Open (http:\/\/127\.0\.0\.1:\d+\/_pi-roam\/sign-in\/owner\/#\S+)$/m;
+		const stopped = await roam("logout");
+		assert.deepEqual([stopped.code, /not running/.test(stopped.out)], [1, true], "logout starts no Pi");
+		const first = await roam("login", "--link", "--port", "0");
+		assert.equal(first.code, 0, first.out);
+		const second = await roam("login", "--link");
+		assert.equal(second.code, 0, second.out);
+		const firstLink = link.exec(first.out)?.[1];
+		const secondLink = link.exec(second.out)?.[1];
+		assert.ok(firstLink, first.out);
+		assert.ok(secondLink, second.out);
+		assert.notEqual(secondLink, firstLink);
+		const unsaid = await roam("login");
+		assert.deepEqual([unsaid.code, /add --radius/.test(unsaid.out)], [1, true], unsaid.out);
+		assert.equal((await roam("logout")).out, "Not signed in to Radius.\n");
+		assert.equal((await roam("login", "--link", "--radius")).code, 2, "one way");
+		assert.equal((await roam("status", "--link")).code, 2, "--link is login's only");
+	});
+
 	it("keeps a named Pi's port across starts, lists the Pis and restarts one", async (t) => {
 		const { home, roam } = await homeOf(t);
 		const started = await roam("--pi", "two");
@@ -535,7 +585,7 @@ describe("the pi-roam command", { concurrency }, () => {
 	});
 
 	it("starts a --dir Pi in the background with all of it in its directory, its log there too, and stops it", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const dir = join(home, "elsewhere");
 		// Stopped before the home's own cleanup removes the home, which runs first.
 		try {
@@ -584,7 +634,7 @@ describe("the pi-roam command", { concurrency }, () => {
 	});
 
 	it("loads the plugins of its own plugin root and of the family folder's, a plugin of one name from its own", async (t) => {
-		const { home, roam, dataDir } = await homeOf(t);
+		const { home, roam, dataDir } = await homeOf(t, "release");
 		// Spelled out, not taken from `PiDirs.plugins`: their order is what this case checks.
 		const own = join(piDirsIn(home).config, "plugins");
 		const family = join(home, ".config", "pi", "plugins");
@@ -657,7 +707,7 @@ export default defineFacet((host) => {
 	});
 
 	it("starts with a plugin of its own that fails, saying it fails by its manifest's name with the log, in status too, and no more once fixed and applied", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const own = join(piDirsIn(home).config, "plugins");
 		// Its folder's name unlike its manifest's: the line names the manifest's.
 		await written(join(own, "broken-folder", "plugin.json"), manifestOf("roam-test-broken"));
@@ -701,7 +751,7 @@ export default defineFacet((host) => {
 	});
 
 	it("says why a start was refused, its config file or folder and reason, also in `pi-roam status` once the supervisor gave up", async (t) => {
-		const { home, roam, configDir } = await homeOf(t);
+		const { home, roam, configDir } = await homeOf(t, "release");
 		const file = join(configDir, "pi.json");
 		await mkdir(configDir, { recursive: true, mode: 0o700 });
 		await writeFile(file, "{}");
@@ -775,7 +825,7 @@ export default defineFacet((host) => {
 	});
 
 	it("installs a folder plugin source with --yes, lists it, refuses an install without a terminal, and on a stopped Pi", async (t) => {
-		const { roam, home } = await homeOf(t);
+		const { roam, home } = await homeOf(t, "release");
 		const folder = join(home, "code", "mine");
 		await mkdir(folder, { recursive: true });
 		await writeFile(
@@ -804,7 +854,7 @@ export default defineFacet((host) => {
 	});
 
 	it("makes a plugin with `pi-roam plugin new`: here with no Pi running, through the running Pi's control plugin installed; never in a plugin root", async (t) => {
-		const { roam, home } = await homeOf(t);
+		const { roam, home } = await homeOf(t, "release");
 		const code = join(home, "code");
 		await mkdir(code, { recursive: true });
 		const offline = await roam("plugin", "new", "~/code/first", "--name", "ana.first", "--description", "First.");
@@ -888,7 +938,7 @@ export default defineFacet((host) => {
 	});
 
 	it("lists a Pi that runs with no config file at all", async (t) => {
-		const { roam, configDir } = await homeOf(t);
+		const { roam, configDir } = await homeOf(t, "release");
 		const started = await roam("--port", "0");
 		assert.equal(started.code, 0, started.out);
 		await assert.rejects(access(join(configDir, "pi.json")), "a start writes no config");
@@ -898,7 +948,7 @@ export default defineFacet((host) => {
 	});
 
 	it("lists the Pis as one JSON object: the text's Pis in its order, their states and ports, none never started", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const running = await roam("--port", "0");
 		assert.equal(running.code, 0, running.out);
 		const port = Number(/port (\d+)\. Open \S+$/m.exec(running.out)?.[1]);
@@ -934,7 +984,7 @@ export default defineFacet((host) => {
 	// Astra, code review: the list read the port by hand from a pi.json the start refuses whole, and named a port the
 	// next start doesn't take.
 	it("lists a stopped Pi's port as its next start takes it: none from a pi.json the reader refuses", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const dirs = piDirsIn(home, "other");
 		await mkdir(dirs.config, { recursive: true, mode: 0o700 });
 		await mkdir(join(dirs.data, "server"), { recursive: true, mode: 0o700 });
@@ -951,7 +1001,7 @@ export default defineFacet((host) => {
 	});
 
 	it("gives a Pi's data directory as its real path once it was accepted, else as built", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		// The Pis' data folder, a link to a folder elsewhere. "two" is accepted; "bad" too, then fails on its malformed
 		// picked port; "loose" resolves and is refused (not private), its error naming the real path.
 		const folder = pisDirsIn(home).data;
@@ -986,7 +1036,7 @@ export default defineFacet((host) => {
 	// An empty list reads as every Pi gone: only a missing folder is no Pi. A file where the folder goes fails on every
 	// account (root reads a folder it may not).
 	it("fails the list when it cannot read the Pis' folder, never saying there is no Pi", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const folder = pisDirsIn(home).data;
 		await mkdir(dirname(folder), { recursive: true, mode: 0o700 });
 		await writeFile(folder, "");
@@ -1000,7 +1050,7 @@ export default defineFacet((host) => {
 
 	// Valid JSON has no lone surrogate: a strict parser (Swift's JSONDecoder) refuses it, and with it the whole list.
 	it("gives a diagnostic cut inside a character as well-formed JSON", async (t) => {
-		const { roam, dataDir } = await homeOf(t);
+		const { roam, dataDir } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		// An answer Pi Roam does not understand, quoted in its error cut at 200 UTF-16 units: between the emoji's halves.
 		const head = '{"kind":"odd","text":"';
@@ -1020,14 +1070,14 @@ export default defineFacet((host) => {
 	});
 
 	it("lists no Pi as an empty JSON list", async (t) => {
-		const { roam } = await homeOf(t);
+		const { roam } = await homeOf(t, "release");
 		const json = await roam("list", "--json");
 		assert.equal(json.code, 0, json.out);
 		assert.equal(json.out, '{"v":1,"pis":[]}\n');
 	});
 
 	it("turns a plugin off and on with `pi-roam plugin`, lists the plugins, and says a stopped Pi switches nothing", async (t) => {
-		const { home, roam } = await homeOf(t);
+		const { home, roam } = await homeOf(t, "release");
 		const dir = join(piDirsIn(home, "default").plugins[0]!, "polls");
 		await mkdir(dir, { recursive: true });
 		await writeFile(
@@ -1064,13 +1114,133 @@ export default defineFacet((host) => {
 	});
 
 	it("refuses a command line it does not understand", async (t) => {
-		const { roam } = await homeOf(t);
+		const { roam } = await homeOf(t, "release");
 		assert.equal((await roam("bogus")).code, 2);
 		assert.equal((await roam("--pi", "Not A Name")).code, 2);
 		assert.equal((await roam("status", "--port", "1")).code, 2);
 		assert.equal((await roam("status", "--wait", "1")).code, 2);
 		assert.equal((await roam("status", "--json")).code, 2);
 		assert.equal((await roam("list", "--json", "--pi", "two")).code, 2);
+		assert.equal((await roam("status", "--host", "0.0.0.0")).code, 2, "--host is a start's only");
+		assert.equal((await roam("--host", "192.168.1.5")).code, 2, "loopback or every interface, nothing between");
+		assert.equal((await roam("--host", "::")).code, 2);
+		assert.equal((await roam("status", "--public-host", "pi.example.com")).code, 2, "--public-host: a start's");
+		for (const name of ["localhost", "a.localhost:80", "127.0.0.5", "a@b", "[::1]", "pi_example.com"])
+			assert.equal((await roam("--public-host", name)).code, 2, `${name}: no host name a proxy forwards`);
+		assert.equal((await roam("--public-host", "pi.example.com:99999")).code, 2, "a port past 65535");
+	});
+
+	it("refuses a --public-host naming loopback or no address in any spelling the URL parser makes one", async (t) => {
+		const { roam } = await homeOf(t, "release");
+		for (const name of ["127.1", "2130706433", "0x7f.0.0.1", "0", "LOCALHOST.", "A.Localhost.:8443"])
+			assert.equal((await roam("--public-host", name)).code, 2, `${name}: loopback or no address`);
+	});
+
+	it("a start admits the browser host of its public URL", async (t) => {
+		const { roam } = await homeOf(t, "release");
+		const started = await roam("--port", "0", "--public-host", "pi.example.com:08443");
+		assert.equal(started.code, 0, started.out);
+		const port = Number(/port (\d+)/.exec(started.out)?.[1]);
+		assert.match(started.out, /^or through the proxy: https:\/\/pi\.example\.com:8443\/\S+$/m, "the link at it");
+		assert.match((await roam("status")).out, /^\s+start's hosts\s+pi\.example\.com:8443$/m);
+		// What a browser at https://pi.example.com:08443/ sends: the port as the URL parser writes it.
+		const browser = { headers: { origin: "https://pi.example.com:8443" } };
+		assert.equal(
+			await statusAt("127.0.0.1", port, "pi.example.com:8443", browser),
+			"200",
+			"the browser's host admitted",
+		);
+	});
+
+	it("starts with --host and --public-host handed to its server: every interface, the host name admitted, the owner link there too, signing in through it", async (t) => {
+		const { roam } = await homeOf(t);
+		const started = await roam("--port", "0", "--host", "0.0.0.0", "--public-host", "Pi.Example.com:443");
+		assert.equal(started.code, 0, started.out);
+		const line = /port (\d+) on every IPv4 interface \(0\.0\.0\.0\)\. Open http:\/\/127\.0\.0\.1:\d+(\/\S+)$/m.exec(
+			started.out,
+		);
+		assert.ok(line !== null, started.out);
+		const proxied = /^or through the proxy: https:\/\/pi\.example\.com(\/\S+)$/m.exec(started.out);
+		assert.equal(proxied?.[1], line[2], "one link, at either origin, on a line of its own");
+		const port = Number(line[1]);
+		const status = await roam("status");
+		assert.match(status.out, /^\s+listens on\s+0\.0\.0\.0 \(every IPv4 interface\)$/m);
+		assert.match(status.out, /^\s+start's hosts\s+pi\.example\.com$/m);
+		const address = OTHER_ADDRESS ?? "127.0.0.1";
+		assert.equal(await statusAt(address, port, "pi.example.com"), "200", "the start's host name is admitted");
+		assert.equal(await statusAt(address, port, "other.example"), "403");
+		// The owner link's token, posted as its page at the host name does: a sign-in through the proxy.
+		const token = new URL(`https://pi.example.com${line[2]}`).hash.slice(1);
+		assert.equal(await ownerPost(address, port, "pi.example.com", token), "200", "the owner link signs in there");
+		const login = await roam("login", "--link", "--public-host", "pi.example.com");
+		assert.match(login.out, /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m, "a later link there too");
+		// Asked otherwise than it runs: refused with the way to change it, the server as it was.
+		const local = await roam("--host", "127.0.0.1");
+		const refusal = /runs already on 0\.0\.0\.0, not --host 127\.0\.0\.1: pi-roam restart with them/;
+		assert.match(local.out, refusal, "a start asking for another --host is refused");
+		assert.equal(local.code, 1, local.out);
+		const another = await roam("--public-host", "other.example.com");
+		assert.equal(another.code, 1, another.out);
+		assert.match(another.out, /runs already without --public-host other\.example\.com/);
+		assert.equal((await roam()).code, 0, "a start that asks nothing of it finds it running");
+		const same = await roam("restart");
+		assert.equal(same.code, 0, same.out);
+		assert.match(same.out, /on every IPv4 interface/, "a restart that names no listen flag keeps the start's");
+		assert.match(same.out, /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m, "its host name too");
+		const restarted = await roam("restart", "--port", String(port));
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.doesNotMatch(restarted.out, /every IPv4 interface|through the proxy/, "a restart with another drops them");
+		assert.match((await roam("restart")).out, new RegExp(`port ${port}\\.`), "a plain one keeps the port given");
+	});
+
+	it("listens where pi.json's host says, --host before it, reports it against where the server listens, and holds one it doesn't take", async (t) => {
+		const { roam, configDir } = await homeOf(t);
+		await mkdir(configDir, { recursive: true, mode: 0o700 });
+		await writeFile(join(configDir, "pi.json"), '{ "host": "0.0.0.0" }');
+		const hostEntry = async () => {
+			const said = JSON.parse((await roam("config", "--json")).out) as {
+				files: { name: string; entries: { at: string; status: string }[] }[];
+			};
+			return said.files.find(({ name }) => name === "pi.json")?.entries.find(({ at }) => at === "/host")?.status;
+		};
+		const started = await roam("--port", "0");
+		assert.equal(started.code, 0, started.out);
+		assert.match(started.out, /on every IPv4 interface \(0\.0\.0\.0\)/, "pi.json's host");
+		assert.equal(await hostEntry(), "applied");
+		const restarted = await roam("restart", "--port", "0", "--host", "127.0.0.1");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.doesNotMatch(restarted.out, /every IPv4 interface/, "--host before pi.json's");
+		assert.equal(await hostEntry(), "next-start", "pi.json's host applies at the next start");
+		await roam("stop");
+		// A pi.json that doesn't validate is held, as with a bad port: the start keeps to loopback, the config says why.
+		await writeFile(join(configDir, "pi.json"), '{ "host": "192.168.1.5" }');
+		const held = await roam("--port", "0");
+		assert.equal(held.code, 0, held.out);
+		assert.doesNotMatch(held.out, /every IPv4 interface/, "a listen address it doesn't take: loopback");
+		assert.match((await roam("config")).out, /\/host/, "the config names the bad listen address");
+	});
+
+	it("prints the owner link at --public-host in the foreground too", async (t) => {
+		const env = await homeEnv(t);
+		const dataDir = join(env.HOME!, "pi");
+		const child = spawn(
+			process.execPath,
+			[...COMMAND, "server", "--dir", dataDir, "--port", "0", "--public-host", "pi.example.com"],
+			{ env, stdio: ["ignore", "pipe", "inherit"] },
+		);
+		const exited = new Promise((resolve) => child.once("exit", resolve));
+		t.after(async () => {
+			child.kill("SIGTERM");
+			await exited;
+		});
+		let out = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			out += chunk.toString();
+		});
+		await eventually(
+			() => out,
+			(text) => /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m.test(text),
+		);
 	});
 
 	it("checks a plugin's repository with `pi-roam plugin check`, no Pi asked; refuses a verb, words or flags it lacks", async (t) => {
@@ -1160,7 +1330,7 @@ export default defineFacet((host) => {
 	});
 
 	it("restore --from never writes over a Pi made before, also one with no session yet", async (t) => {
-		const { roam, home } = await homeOf(t);
+		const { roam, home } = await homeOf(t, "release");
 		const folder = join(home, "backups");
 		await backedUpTo(folder);
 		// Started once and stopped: no session, but stores that may hold projects, notes, people and settings.
@@ -1215,7 +1385,7 @@ export default defineFacet((host) => {
 	});
 
 	it("refuses a second server on a data directory that has one", async (t) => {
-		const { roam } = await homeOf(t);
+		const { roam } = await homeOf(t, "release");
 		assert.equal((await roam("--port", "0")).code, 0);
 		const second = await roam("server", "--port", "0");
 		assert.equal(second.code, 1);
@@ -1232,7 +1402,7 @@ export default defineFacet((host) => {
 	});
 
 	it("clears the sockets a killed server and supervisor left, at the next start", async (t) => {
-		const { roam, pids, dataDir } = await homeOf(t);
+		const { roam, pids, dataDir } = await homeOf(t, "release");
 		assert.equal((await roam("--port", "0")).code, 0);
 		const { pid, supervisor } = await pids();
 		process.kill(supervisor!, "SIGKILL");
@@ -1246,7 +1416,7 @@ export default defineFacet((host) => {
 
 	// Opus, review round 2 (N8): a kill was reported as "stopped".
 	it("kills a server that does not stop, with its supervisor, and says so (slow)", async (t) => {
-		const { roam, pids } = await homeOf(t);
+		const { roam, pids } = await homeOf(t, "release");
 		assert.equal((await roam("--port", "0")).code, 0);
 		const { pid, supervisor } = await pids();
 		process.kill(pid, "SIGSTOP");
@@ -1266,6 +1436,132 @@ export default defineFacet((host) => {
 			status.out,
 			/^ {2}failed starts {3}1 before this one: exit 1 at 2026-12-15T15:43:57\.000Z \(the log says why\)$/m,
 		);
+	});
+
+	// An agent's `pi-roam restart` ends with its session's worker once the server stops: the Pi stayed down.
+	it(
+		"restarts though what ran the command is killed once the old server went, as an agent's command is",
+		{
+			// Its shell and what it runs as one process group; Windows has none (a job object there).
+			skip: process.platform === "win32",
+		},
+		async (t) => {
+			const { roam, pids, env, dataDir, log } = await homeOf(t);
+			assert.equal((await roam("--port", "0")).code, 0);
+			const { pid } = await pids();
+			// A process group of its own, as an agent's command has.
+			const restart = spawn(process.execPath, [...COMMAND, "restart"], { env, detached: true, stdio: "ignore" });
+			const ended = new Promise<unknown>((resolve) => restart.once("exit", (_code, signal) => resolve(signal)));
+			await eventually(
+				() => alive(pid),
+				(lives) => !lives,
+			);
+			process.kill(-restart.pid!, "SIGKILL");
+			assert.equal(await ended, "SIGKILL", "the command had not finished");
+			await eventually(
+				() => runningOn(dataDir),
+				(now) => now !== undefined && now !== pid,
+			);
+			assert.ok((await pids()).supervisor !== undefined, "the new server runs under a supervisor");
+			assert.match(
+				await readFile(log, "utf8"),
+				/supervisor: a restart is asked: its helper runs/,
+				"not the command's own",
+			);
+		},
+	);
+
+	// Astra, code review: a helper that came late stopped the server another restart had started.
+	it("replaces only the server it was asked to: two restarts at once leave one new server, a late helper leaves it", async (t) => {
+		const { home, roam, pids, env, log } = await homeOf(t);
+		assert.equal((await roam("--port", "0")).code, 0);
+		const old = await pids();
+		const both = await Promise.all([roam("restart"), roam("restart")]);
+		assert.deepEqual(
+			both.map(({ code }) => code),
+			[0, 0],
+			both.map(({ out }) => out).join("\n"),
+		);
+		const now = await pids();
+		assert.notEqual(now.pid, old.pid);
+		const late = { dirs: piDirsIn(home), listen: {}, waitMs: 5000, target: [old.pid, old.supervisor] };
+		await run(process.execPath, [...COMMAND, "restart"], {
+			env: { ...env, PI_ROAM_HAND_OVER: JSON.stringify(late) },
+			timeout: 60_000,
+		});
+		assert.equal((await pids()).pid, now.pid, "the late helper's target was gone: nothing done");
+		assert.equal((await readFile(log, "utf8")).match(/restart: the old server: stopped/g)?.length, 1, "one stop");
+	});
+
+	it("restarts with --replacing only the server it names: not another, not a stopped Pi", async (t) => {
+		const { roam, pids } = await homeOf(t);
+		assert.equal((await roam("--port", "0")).code, 0);
+		const { pid } = await pids();
+		const other = await roam("restart", "--replacing", String(process.pid));
+		assert.equal(other.code, 1, other.out);
+		assert.match(other.out, /not restarted: process \d+ does not run the Pi any more/);
+		assert.equal((await pids()).pid, pid, "the server runs on");
+		assert.equal((await roam("restart", "--replacing", String(pid))).code, 0);
+		assert.notEqual((await pids()).pid, pid);
+		await roam("stop");
+		const stopped = await roam("restart", "--replacing", String(pid));
+		assert.equal(stopped.code, 1, stopped.out);
+		assert.match((await roam("status")).out, /^not running$/m, "a stop stays a stop");
+	});
+
+	// Astra, code review: a helper replaced the server started after the one --replacing named, and took a server that had
+	// not answered for a new one.
+	it("hands its helper what it may replace: all that runs the Pi, a server only its supervisor names too, or --replacing alone", async (t) => {
+		const { roam, dataDir } = await homeOf(t, "release");
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const targets: unknown[] = [];
+		// Its pids are no live process's: nothing here signals them.
+		const supervisor = await takeSocket(supervisorSocket(dataDir), context, async (request) => {
+			const asked = request as { kind: string; helper?: { env: { PI_ROAM_HAND_OVER: string } } };
+			if (asked.kind === "status")
+				return { kind: "supervising", pid: 999_998, server: 999_999, command: ["server"] };
+			targets.push(JSON.parse(asked.helper!.env.PI_ROAM_HAND_OVER).target);
+			return { kind: "handed-over", pid: 999_997 };
+		});
+		assert.ok(supervisor.kind === "taken");
+		try {
+			await roam("restart");
+			await roam("restart", "--replacing", "999999");
+		} finally {
+			// Before the case's teardown, whose stop would ask it.
+			await supervisor.socket.release();
+		}
+		assert.deepEqual(targets, [[999_998, 999_999], [999_999]]);
+	});
+
+	// Astra, code review: such a restart went on and replaced whoever answered later, or started a stopped Pi.
+	it("refuses a restart while what runs the Pi does not say who it is (slow)", async (t) => {
+		const { roam, dataDir, log } = await homeOf(t, "release");
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const silent = await takeSocket(supervisorSocket(dataDir), context);
+		assert.ok(silent.kind === "taken");
+		const refused = await roam("restart").finally(() => silent.socket.release());
+		assert.equal(refused.code, 1, refused.out);
+		assert.match(refused.out, /not restarted: what runs the Pi on .* does not answer/);
+		assert.ok(!existsSync(log), "no helper ran");
+	});
+
+	it("restarts a server no supervisor runs, starting the helper itself, and leaves it supervised", async (t) => {
+		const home = await homeOf(t);
+		const server = await foreground(t, home);
+		const restarted = await home.roam("restart", "--port", "0");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.match(restarted.out, /port \d+\. Open \S+$/m);
+		assert.equal(await server.exited, 0, "the old one stopped cleanly");
+		const { pid, supervisor } = await home.pids();
+		assert.ok(pid !== server.pid && supervisor !== undefined);
+	});
+
+	it("starts a Pi that does not run on a restart, saying so", async (t) => {
+		const { roam } = await homeOf(t);
+		const restarted = await roam("restart", "--port", "0");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.match(restarted.out, /^not running$[\s\S]*^Pi Roam on /m);
 	});
 
 	// Opus, ERNDL-1843 W1 review: a restart started a server its config would refuse.
@@ -1536,7 +1832,7 @@ export default defineFacet((host) => {
 	// Astra (S2) and Fable (S5), review round 3: a foreground server still starting answered the stop with its status;
 	// nobody asked again, and the wait ended in a kill. A stand-in on the socket answers as such a server does.
 	it("asks a server that starts again to stop until it runs its commands, and kills nothing", async (t) => {
-		const { roam, dataDir } = await homeOf(t);
+		const { roam, dataDir } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		// The pid the stand-in names: a process the kill would hit, never this one.
 		const named = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
@@ -1569,7 +1865,7 @@ export default defineFacet((host) => {
 
 	// Astra, review round 3 (nit): with no server, a supervisor that did not answer read as "starting".
 	it("says a supervisor that does not answer does not, instead of starting (slow)", async (t) => {
-		const { roam, dataDir, configDir } = await homeOf(t);
+		const { roam, dataDir, configDir } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		await mkdir(configDir, { recursive: true, mode: 0o700 });
 		await writeFile(join(configDir, "pi.json"), "{}");
@@ -1598,7 +1894,7 @@ export default defineFacet((host) => {
 			skip: process.platform !== "win32",
 		},
 		async (t) => {
-			const { roam, dataDir, configDir } = await homeOf(t);
+			const { roam, dataDir, configDir } = await homeOf(t, "release");
 			await mkdir(dataDir, { recursive: true, mode: 0o700 });
 			await mkdir(configDir, { recursive: true, mode: 0o700 });
 			await writeFile(join(configDir, "pi.json"), "{}");
@@ -1624,7 +1920,7 @@ export default defineFacet((host) => {
 	// Opus, review round 3 (S2): on Linux any local user can hold the abstract socket that guards a take; a start then
 	// waited for ever, silently, and every `pi-roam` left a supervisor behind.
 	it("fails a start whose take guard stays held, naming the guard (slow)", async (t) => {
-		const { roam, dataDir } = await homeOf(t);
+		const { roam, dataDir } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		const guard = await processLock(`pi-roam-socket:${serverSocket(dataDir)}`, context);
 		t.after(() => guard.release());
@@ -1636,7 +1932,7 @@ export default defineFacet((host) => {
 	// Astra, review round 4 (S3): a background start whose supervisor could not take its socket said "see the log", and
 	// the log said nothing: the supervisor's stderr goes nowhere.
 	it("fails a background start whose supervisor's take guard stays held, its log naming the guard (slow)", async (t) => {
-		const { roam, dataDir, log } = await homeOf(t);
+		const { roam, dataDir, log } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		const guard = await processLock(`pi-roam-socket:${supervisorSocket(dataDir)}`, context);
 		t.after(() => guard.release());
@@ -1653,7 +1949,7 @@ export default defineFacet((host) => {
 	// had answered: with a server that did not answer, the supervisor's pid was 5 s old by then. The stand-in supervisor
 	// names one process while an ask of the server is under way and another once none is: only the second may die.
 	it("kills each holder by the pid it answered after the other's ask ended, never by one answered meanwhile (slow)", async (t) => {
-		const { roam, dataDir } = await homeOf(t);
+		const { roam, dataDir } = await homeOf(t, "release");
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		// Leaders of process groups of their own, as a supervisor is.
 		const [stale, fresh] = [0, 1].map(() => {
@@ -1698,11 +1994,13 @@ export default defineFacet((host) => {
 	// Astra, review round 2 (S2): of two `pi-roam` started at once on an empty Pi, the one whose supervisor lost the
 	// socket to the other's said "the server did not start".
 	it("starts once when two `pi-roam` start the Pi at once; both print its port", async (t) => {
-		const { roam } = await homeOf(t);
+		const { roam } = await homeOf(t, "release");
 		const both = await Promise.all([roam("--port", "0"), roam("--port", "0")]);
 		const ports = both.map(({ code, out }) => {
 			assert.equal(code, 0, out);
-			return /port (\d+)$/m.exec(out)?.[1];
+			const port = /port (\d+)\. Open \S+$/m.exec(out)?.[1];
+			assert.ok(port, out);
+			return port;
 		});
 		assert.equal(ports[0], ports[1]);
 	});
@@ -1812,7 +2110,7 @@ export default defineFacet((host) => {
 	// Opus (N10) and Astra (S6), review round 2: `stop` and `status` asked the sockets of a data directory others could
 	// have written to, and `stop` signalled the pids their answers named.
 	it("refuses to ask the sockets of a data directory that is not private", async (t) => {
-		const { roam, dataDir } = await homeOf(t);
+		const { roam, dataDir } = await homeOf(t, "release");
 		assert.equal((await roam("--port", "0")).code, 0);
 		await chmod(dataDir, 0o755);
 		try {
@@ -1838,7 +2136,7 @@ export default defineFacet((host) => {
 
 	// Opus, review round 2 (N12): the server's log kept a looser mode it had.
 	it("keeps the server's log private, also when it existed looser", async (t) => {
-		const { roam, log } = await homeOf(t);
+		const { roam, log } = await homeOf(t, "release");
 		await mkdir(dirname(log), { recursive: true });
 		await writeFile(log, "");
 		await chmod(log, 0o644);
@@ -1847,7 +2145,7 @@ export default defineFacet((host) => {
 	});
 
 	it("warns once in the server's log for each environment variable set by its name before the rename", async (t) => {
-		const { roam, env, log } = await homeOf(t);
+		const { roam, env, log } = await homeOf(t, "release");
 		env.P4_RADIUS_GATEWAY = "not an origin";
 		env.P4_PI_ENV_DAEMONS = "/nowhere";
 		assert.equal((await roam("--port", "0")).code, 0);
@@ -1866,7 +2164,7 @@ export default defineFacet((host) => {
 	});
 
 	it("fails at once when the server cannot start, without waiting out its start time", async (t) => {
-		const { roam } = await homeOf(t);
+		const { roam } = await homeOf(t, "release");
 		const busy = createServer();
 		await new Promise<void>((resolve) => busy.listen(0, "127.0.0.1", resolve));
 		try {

@@ -22,7 +22,7 @@ import {
 	type PluginRoot,
 	samePlugin,
 } from "../../../src/node/plugins/discover.ts";
-import { discoverPlugins } from "../../../src/node/plugins/index.ts";
+import { discoverPlugins, packageHashOf } from "../../../src/node/plugins/index.ts";
 import { KINDS, tempRoot, writeFiles, writePlugin } from "./support.ts";
 
 /** The calls that find no descriptor (EMFILE), as `"<call> <path>"`. */
@@ -167,6 +167,23 @@ describe("discovery: a repository of one plugin", () => {
 			["suite/loose", suite, suite, []],
 			["suite/packages/polls", join(suite, "packages", "polls"), suite, ["zod"]],
 			["suite/packages/stats", suite, suite, []],
+		]);
+	});
+
+	it("packageHashOf the bytes on disk is the package's hash: its own package.json, with its install top's beside", async () => {
+		const root = await tempRoot();
+		await writeFiles(join(root, "suite"), {
+			"package.json": JSON.stringify({ workspaces: ["polls"], chord: { plugins: ["polls", "loose"] } }),
+			"polls/package.json": JSON.stringify({ dependencies: { zod: "3.0.0" } }),
+			"polls/server.ts": "",
+			"loose/server.ts": "",
+		});
+		const { plugins } = await discoverPlugins([root], { kinds: KINDS }, context);
+		const suite = join(await realpath(root), "suite");
+		const bytes = (dir: string) => readFileSync(join(dir, "package.json"));
+		expect(plugins.map(({ package: own }) => own?.hash)).toEqual([
+			packageHashOf(bytes(suite), undefined),
+			packageHashOf(bytes(join(suite, "polls")), bytes(suite)),
 		]);
 	});
 });
@@ -812,6 +829,21 @@ describe("discovery: overlapping roots (ERNDL-1292, D113)", () => {
 		await writeFiles(b, { "one.server.ts": "", "two.server.ts": "" });
 		await writePlugin(b, "three", { "server.ts": "" });
 		expect((await discoverPlugins([b], { kinds: KINDS }, context)).problems).toEqual([]);
+	});
+
+	it("keeps both when one lies in the other's node_modules: an app's built-ins installed in a plugin author's folder", async () => {
+		const authors = await realpath(await tempRoot());
+		const hello = await writePlugin(authors, "hello", { "server.ts": "" });
+		const builtIns = join(hello, "node_modules", "@acme", "app", "plugins");
+		await writePlugin(builtIns, "chrome", { "server.ts": "" });
+		for (const roots of [
+			[builtIns, authors],
+			[authors, builtIns],
+		]) {
+			const found = await discoverPlugins(roots, { kinds: KINDS }, context);
+			expect(found.problems).toEqual([]);
+			expect(found.plugins.map(({ name }) => name).sort()).toEqual(["chrome", "hello"]);
+		}
 	});
 });
 

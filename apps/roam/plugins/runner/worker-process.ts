@@ -5,8 +5,8 @@
 // and is killed after it; a running one's exit then is a lost link (its session may start again), not a crash. The
 // server's close, which ends the start's context before it closes the links, stops every worker, starting or running.
 //
-// It ships reloads one after another, knows what the worker runs from what the worker says, and decides a rollout as
-// Chord's workers do (`sameStart` before `ready`, `runsAll` after), keeping no plugin code for it. Each report to the
+// It ships reloads one after another, knows what the worker runs from what the worker says, and decides a rollout
+// from that (Chord's `sameStart` before `ready`, `runsAll` after), keeping no plugin code for it. Each report to the
 // base names this process by its number (the server's clock at its fork), so the owner's `pi.control.plugins` shows
 // each running worker's failures.
 
@@ -115,6 +115,8 @@ export class WorkerProcess {
 	#reloaded: ((reply: ReloadReply) => void) | undefined;
 	/** How it exited, once it did: nothing is armed after it, and a reload whose turn comes after settles with it. */
 	#exit: Exit | undefined;
+	/** Whether the code on disk no longer speaks with this server: it said so and exits. */
+	#outdated = false;
 	/** Whether it said it holds its session's lock: a start that times out without it waited for a previous worker. */
 	#locked = false;
 	/** Why its exit is a crash whatever its code: its start timed out, or its link was lost before it was ready. */
@@ -148,7 +150,8 @@ export class WorkerProcess {
 		// `fork` hands its options to `spawn`, which takes `windowsHide`; Node's types leave it out of `ForkOptions`.
 		const options: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
 			execArgv: [...runtime.worker.execArgv],
-			env: { ...process.env, NODE_COMPILE_CACHE: join(runtime.cacheDir, "node") },
+			// The worker's alone: it takes the variable out of its environment first (`src/worker.ts`).
+			env: { ...process.env, NODE_COMPILE_CACHE: join(runtime.cacheDir, "workers") },
 			detached: true,
 			windowsHide: true,
 			serialization: "advanced",
@@ -193,6 +196,16 @@ export class WorkerProcess {
 			if (this.#process.pid === undefined) ended({ kind: "crash", reason: `fork failed: ${error.message}` });
 		});
 		this.#process.send(workerMessage(start));
+	}
+
+	/** Settles once it is ready (`status` is `running` then) or exited. */
+	get started(): Promise<void> {
+		return this.#started.promise;
+	}
+
+	/** Whether it exits because the code on disk no longer speaks with this server. */
+	get outdated(): boolean {
+		return this.#outdated;
 	}
 
 	/** Whether it said it holds its session's lock. */
@@ -362,6 +375,10 @@ export class WorkerProcess {
 	/** A control message from the worker. */
 	#control(message: FromWorker | undefined): void {
 		switch (message?.kind) {
+			case "outdated":
+				this.#outdated = true;
+				this.#cause ??= "can't run: Pi's code on disk changed since this server started; restart Pi";
+				return;
 			case "locked":
 				this.#locked = true;
 				return;

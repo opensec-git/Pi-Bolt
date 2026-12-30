@@ -1,7 +1,7 @@
 # pi-env agent
 
 `pi-env agent` keeps a machine permanently reachable for its owner through Radius, without SSH: the same binary as
-`pi-env serve`, run as a user service, connected outbound to the owner's Radius relay. Through it the owner's Pi (p2)
+`pi-env serve`, run as a user service, connected outbound to the owner's Radius relay. Through it the owner's Pi
 runs pi-env sessions on the machine, exactly as over SSH ([protocol.md](protocol.md)), and the machine's local HTTP
 services are reachable as port forwards. In Radius such a machine is a server row of kind `env`.
 
@@ -126,7 +126,7 @@ Where they go is the platform's convention, as for every Pi tool ([paths.md](pat
 | `agent.log` | state | the agent's log, moved to `agent.log.1` at 1 MiB (one generation kept) |
 
 On Linux and Android pi-env reads no `XDG_*` variable: every command must find the enrollment, whether it runs from
-a login shell, a plain `ssh host command` (how p2 runs `status` and `install`), cron or a service manager, and each of
+a login shell, a plain `ssh host command` (how a client runs `status` and `install`), cron or a service manager, and each of
 those sets the variables differently, if at all. Following them would let one shell enroll the machine a second time
 and another's `uninstall` remove nothing. An `XDG_DATA_HOME` or `XDG_STATE_HOME` that would put the directories
 elsewhere is named in a warning (stderr; the agent's log for the agent). macOS reads no variable, and Windows'
@@ -142,7 +142,7 @@ puts the next one in the Tools folder.
 
 ## Relay host
 
-The agent ports the host side of p2's brain (`apps/p2/plugins/radius/brain.ts`) to Rust, with the relay protocol of
+The agent is a host on Radius's relay, with the relay protocol of
 Radius (`packages/gateway/src/servers/protocol.ts`).
 
 - It connects `wss://<gateway>/v1/servers/<serverId>/connect?replace=1&name=<name>` with `Authorization: Bearer
@@ -193,8 +193,7 @@ Env channel sessions have the operations `forwards`, `forwardSet` and `forwardRe
 
 ### Forward proxy
 
-A channel naming a forward goes to `localhost:<port>` of that forward (127.0.0.1 first, then ::1), as p2's
-`#openForward` does:
+A channel naming a forward goes to `localhost:<port>` of that forward (127.0.0.1 first, then ::1):
 
 - An unknown forward answers 404 "This port forward does not exist (any more)." (HTTP) or is refused with 1008
   (WebSocket). An anonymous channel (no principal, from the public `pub--` origin) reaches only forwards marked public;
@@ -248,6 +247,15 @@ the socket's lock.
 | Windows | scheduled task `<name>` at logon of the current user (`InteractiveToken`, no time limit, restart on failure every minute), created from UTF-16 task XML with `schtasks /Create /XML`, started with `schtasks /Run` | **unvalidated**: compiles (clippy for x86_64-pc-windows-msvc); a console window may show while the agent runs |
 | Android (Termux) | `~/.termux/boot/<name>` (needs the Termux:Boot app) and a start now, detached; no restart after a crash | **unvalidated**: compiles (clippy for aarch64-linux-android) |
 
+The Mac app's permissions (macOS): the privacy system counts a launchd job as the program launchd started, also after an
+exec. So when the Pi Roam app is installed, `install` makes the LaunchAgent start the app's executable, which execs
+the agent: `Pi Roam.app/Contents/MacOS/Pi Roam --pi-env-agent <data>/bin/pi-env agent`. Prompts then name Pi Roam, and
+what a person allowed it holds for the agent and what it runs. Nothing else differs: the same job, label and process.
+`install` looks for `Pi Roam.app`, then `Pi Roam Dev.app`, in `~/Applications`, then `/Applications`, and takes the
+first whose `Info.plist` has `PiEnvAgent` (an older app would open its window). It decides only when it writes the
+LaunchAgent: an app installed later is used from the next pi-env update or `install --force`, and once the app is
+deleted or moved, the agent doesn't start until `install` runs again, which a Pi Roam server does at its start.
+
 Login environment (POSIX): a service starts with a bare environment (launchd's PATH is `/usr/bin:/bin:/usr/sbin:/sbin`).
 At startup, before any other thread, the agent runs `$SHELL -l -c 'env -0'` (the shell from `SHELL`, else the password
 database, else `/bin/sh`; stdin from `/dev/null`) and takes that environment as its own, so commands see the PATH an
@@ -261,7 +269,7 @@ this on every start, whether or not a service started it, so changes to the logi
   "Enrollment") instead of always using a new server ID.
 - `install --service-name NAME` is an addition: tests need a label of their own, and it allows several agents per user.
   `agent.json` records the service (`service: {kind, name}`) so `status` and `uninstall` find it.
-- Forward URLs have no trailing slash (p2's own forward views add one).
+- Forward URLs have no trailing slash.
 - `forwards` items always carry `public` (a boolean); `url` and `publicUrl` are absent while the machine's origin is
   unknown.
 - The login environment is captured on every POSIX start of `agent`, not only under a service.

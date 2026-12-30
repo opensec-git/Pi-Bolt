@@ -1,4 +1,4 @@
-// The menu's model commands (`model-commands.tsx`) on page stand-ins, with the commands plugin's and the providers
+// The menu's model commands (`model-commands.tsx`) in a page of its own, with the commands plugin's and the providers
 // plugin's real page facets: Change model… and Thinking level… apply only while a holder mounts `ModelCommands`; Change
 // model… lists the models grouped by provider, the provider in use first and the current model checked, ranks them with
 // their provider's name while the query has words, and hands a pick of another model to the holder with its thinking
@@ -8,14 +8,15 @@
 // that doesn't reason, and for no model. The platform is Windows here, so `mod` is Ctrl.
 
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, defineFacet, plugin, Translations } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { describe, it } from "node:test";
+import { defineFacet, plugin, Translations } from "@earendil-works/pi-roam/v1";
+import { type ModelChoice, THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { type Command, CommandScope, command, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
-import { menuClosed, pickRow as pick, piKeysStandIn, menuRows as rows } from "../../../test/command-menu-rows.ts";
+import { menuClosed, pickRow as pick, menuRows as rows } from "../../../test/command-menu.ts";
+import { onPlatform } from "../../../test/platform.ts";
 import type { ModelId, ModelInfo, ProviderId, ProviderRows } from "../contract.ts";
 import { ModelCommands, ThinkingChoices } from "../contract.web.ts";
 
@@ -26,9 +27,13 @@ const model = (name: string, reasoning = false): ModelInfo => ({
 	model: name.toLowerCase().replaceAll(" ", "-") as ModelId,
 	name,
 	reasoning,
+	thinkingLevels: reasoning ? [...THINKING_LEVELS] : ["off"],
 	contextWindow: 1000,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 });
+
+/** A model with DeepSeek V4.1 Flash's levels on OpenCode Go (#13464): neither off, minimal, medium nor xhigh. */
+const SPARSE: ModelInfo = { ...model("DeepSeek Flash", true), thinkingLevels: ["low", "high", "max"] };
 
 /** Two providers, OpenAI's listed first (nearest last: the list's order). */
 const ROWS: readonly ProviderRows[] = [
@@ -47,12 +52,24 @@ const HAIKU: ModelChoice = { provider: anthropic, model: "claude-haiku" as Model
 /** What each holder was handed, by its name. */
 const picked: { readonly holder: string; readonly choice: ModelChoice }[] = [];
 
-/** A holder of a model choice in a command scope of its own, with a button to focus. */
-function Holder({ name, value }: { readonly name: string; readonly value: ModelChoice | null }) {
+/** A holder of a model choice among `models` in a command scope of its own, with a button to focus. */
+function Holder({
+	name,
+	value,
+	models = ROWS,
+}: {
+	readonly name: string;
+	readonly value: ModelChoice | null;
+	readonly models?: readonly ProviderRows[] | undefined;
+}) {
 	return (
 		<CommandScope>
 			<button data-holder={name} type="button" />
-			<ModelCommands models={ROWS} onChange={(choice) => void picked.push({ holder: name, choice })} value={value} />
+			<ModelCommands
+				models={models}
+				onChange={(choice) => void picked.push({ holder: name, choice })}
+				value={value}
+			/>
 		</CommandScope>
 	);
 }
@@ -84,16 +101,11 @@ function LevelsHolder({ value }: { readonly value: ModelChoice | null }) {
 	return <button data-holder="levels" type="button" />;
 }
 
-function opened(): Promise<PageStandIns> {
-	return pageStandIns(
-		{
-			builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"],
-			facets: [{ name: "acme-models", facet: acmeFacet }],
-			serve: [piKeysStandIn()],
-		},
-		context,
-	);
-}
+const opened = () =>
+	componentPage({
+		builtIns: ["commands", "providers", "mentions", "transcript", "things", "preferences"],
+		facets: [{ name: "acme-models", facet: acmeFacet }],
+	});
 
 /** The rows' texts: a title, then its hint. */
 function texts(): readonly string[] {
@@ -118,11 +130,13 @@ function checked(): readonly string[] {
 }
 
 /** Puts the focus in holder `name` (none: on nothing), then opens the menu, once its rows are there. */
-async function openMenu(page: PageStandIns, name?: string): Promise<void> {
+async function openMenu(page: ComponentPage, name?: string): Promise<void> {
 	if (name !== undefined) {
 		await waitFor(() => assert.ok(document.querySelector(`[data-holder="${name}"]`) !== null, "the holder"));
 		document.querySelector<HTMLElement>(`[data-holder="${name}"]`)?.focus();
 	}
+	// Every command there is: one that comes late moves the menu's rows.
+	await page.loaded();
 	await waitFor(async () => {
 		if (document.querySelector("[data-command-menu]") === null) await page.user.keyboard("{Control>}k{/Control}");
 		assert.ok(rows().length > 0, "the menu's rows");
@@ -130,30 +144,17 @@ async function openMenu(page: PageStandIns, name?: string): Promise<void> {
 }
 
 describe("the model commands", () => {
-	let page: PageStandIns | undefined;
-	beforeEach(() => {
-		Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
-	});
-	afterEach(async () => {
-		const done = page;
-		page = undefined;
-		picked.length = 0;
-		try {
-			assert.deepEqual(done?.errors, []);
-		} finally {
-			await done?.close(context);
-		}
-	});
+	onPlatform("Win32");
 
 	it("apply only while a holder mounts them", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<button data-holder="none" type="button" />);
 		await openMenu(page);
 		assert.ok(!rows().includes("Change model…") && !rows().includes("Thinking level…"), rows().join(", "));
 	});
 
 	it("list the models by provider, the one in use first, rank them while searching, and hand a pick over", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<Holder name="a" value={SONNET} />);
 		await openMenu(page, "a");
 		await pick(page, "Change model…");
@@ -170,7 +171,7 @@ describe("the model commands", () => {
 	});
 
 	it("Enter picks the first fuzzy model match and keeps the level", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<Holder name="a" value={SONNET} />);
 		await openMenu(page, "a");
 		await pick(page, "Change model…");
@@ -185,7 +186,7 @@ describe("the model commands", () => {
 	});
 
 	it("offer the thinking levels only while the model reasons, the current one checked", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<Holder name="a" value={HAIKU} />);
 		await openMenu(page, "a");
 		assert.ok(rows().includes("Change model…") && !rows().includes("Thinking level…"), rows().join(", "));
@@ -201,8 +202,41 @@ describe("the model commands", () => {
 		assert.deepEqual(picked, [{ holder: "a", choice: { ...SONNET, thinking: "high" } }]);
 	});
 
+	// #13464
+	it("offer only the levels the model runs at, the one it uses checked: picked again, it writes nothing", async () => {
+		const page = await opened();
+		const value: ModelChoice = { provider: openai, model: SPARSE.model, thinking: "medium" };
+		page.render(<Holder models={[{ ...ROWS[0]!, models: [SPARSE] }]} name="a" value={value} />);
+		await openMenu(page, "a");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.ok(rows().includes("high"), "the levels"));
+		assert.deepEqual(rows(), ["low", "high", "max"]);
+		assert.deepEqual(checked(), ["high"], "medium runs at high");
+		await pick(page, "high");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [], "the level shown, picked again");
+		await openMenu(page, "a");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.ok(rows().includes("high"), "the levels"));
+		assert.deepEqual(rows(), ["low", "high", "max"]);
+		await pick(page, "low");
+		await waitFor(menuClosed);
+		assert.deepEqual(picked, [{ holder: "a", choice: { ...value, thinking: "low" } }]);
+	});
+
+	// #13464
+	it("offer every level for a model not offered, the choice's own checked", async () => {
+		const page = await opened();
+		page.render(<Holder name="a" value={{ provider: openai, model: SPARSE.model, thinking: "medium" }} />);
+		await openMenu(page, "a");
+		await pick(page, "Thinking level…");
+		await waitFor(() => assert.ok(rows().includes("high"), "the levels"));
+		assert.deepEqual(rows(), [...THINKING_LEVELS]);
+		assert.deepEqual(checked(), ["medium"]);
+	});
+
 	it('list Change model… first for "model", and Thinking level… by its search term', async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<AddingHolder />);
 		await openMenu(page, "a");
 		await page.user.type(document.querySelector<HTMLElement>("[data-command-menu] input")!, "model");
@@ -217,7 +251,7 @@ describe("the model commands", () => {
 	});
 
 	it("say on another plugin's page of the levels that a model doesn't reason, or that there is none", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(<LevelsHolder value={HAIKU} />);
 		await openMenu(page, "levels");
 		await pick(page, "Levels");
@@ -232,7 +266,7 @@ describe("the model commands", () => {
 	});
 
 	it("hand a pick to the holder around the focus, of two", async () => {
-		page = await opened();
+		const page = await opened();
 		page.render(
 			<>
 				<Holder name="a" value={SONNET} />

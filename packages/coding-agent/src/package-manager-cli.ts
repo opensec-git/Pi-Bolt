@@ -37,6 +37,7 @@ import {
 import type { InlineExtension } from "./core/extensions/types.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { DefaultPackageManager, isOfflineModeEnabled } from "./core/package-manager.ts";
+import { isRetiredPackage } from "./core/package-source.ts";
 import { type AppMode, resolveProjectTrusted } from "./core/project-trust.ts";
 import { DefaultResourceLoader, formatPackageInstallWarning, isBuiltinExtension } from "./core/resource-loader.ts";
 import { SettingsManager, type SettingsScope } from "./core/settings-manager.ts";
@@ -865,7 +866,7 @@ async function getSelfUpdatePlan(force: boolean): Promise<SelfUpdatePlan> {
 
 /**
  * Updates a Pi-Bolt installation to the latest release: the installer, run again, replaces the executable in place (same
- * variant, same folder). One installed with the npm package, Homebrew, Scoop or mise is updated with the package manager
+ * variant, same folder). One installed with the npm package, Homebrew, Scoop, mise or Nix is updated with the package manager
  * instead.
  */
 async function runPiBoltSelfUpdate(version: string, options: { reinstall?: boolean } = {}): Promise<boolean> {
@@ -877,11 +878,12 @@ async function runPiBoltSelfUpdate(version: string, options: { reinstall?: boole
 		console.log(`  ${PIBOLT_NPM_UPDATE_COMMAND}      (or: bun add -g --trust pi-bolt@latest)`);
 		return false;
 	}
-	// (Homebrew, Scoop and mise own the folder: the installer would replace files they keep track of.)
+	// (Homebrew, Scoop, mise and Nix own the folder: the installer would replace files they keep track of.)
 	const manager = piBoltPackageManager(method);
 	if (manager) {
 		console.log(`This Pi-Bolt was installed with ${manager.name}. Update it with ${manager.name}:`);
 		console.log(`  ${manager.update}`);
+		if (manager.updateOtherwise) console.log(manager.updateOtherwise);
 		return false;
 	}
 	// On Windows, without PowerShell (#82): a program that starts PowerShell to download a script and run it is what malware does,
@@ -1556,7 +1558,8 @@ export async function handlePackageCommand(
 				}
 
 				const formatPackage = (pkg: (typeof configuredPackages)[number]) => {
-					const display = pkg.filtered ? `${pkg.source} (filtered)` : pkg.source;
+					const note = isRetiredPackage(pkg.source) ? " (no longer used)" : pkg.filtered ? " (filtered)" : "";
+					const display = `${pkg.source}${note}`;
 					console.log(`  ${display}`);
 					if (pkg.installedPath) {
 						console.log(chalk.dim(`    ${pkg.installedPath}`));

@@ -17,7 +17,7 @@ BUN_AOT_VERBOSE=1 pi-bolt --version
 ```
 [aot] image: 54067200 bytes, 43781444 of code at 0x10dba4000
 [aot] module: /$bunfs/root/dist/bun/cli.js
-Pi-Bolt 1.7.0, Pi 1.11.0, darwin-arm64, JIT off
+Pi-Bolt 1.7.4, Pi 1.12.0, darwin-arm64, JIT off
 ```
 
 The `[aot] image` line means Pi runs its ahead-of-time compiled code. Without the variable, the executable prints nothing extra.

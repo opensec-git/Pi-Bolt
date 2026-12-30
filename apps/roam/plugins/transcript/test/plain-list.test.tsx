@@ -1,19 +1,15 @@
-// The transcript's list (`list/plain-list.tsx`) on page stand-ins: what only its life shows. A scroll places
+// The transcript's list (`list/plain-list.tsx`) in a page: what only its life shows. A scroll places
 // the rows at once, queueing no frame, so a frame the browser holds back (a suspended frame queue) keeps nothing of the
 // list once it unmounted: not its props, nor what they close over (after an apply of plugins, the code of the
-// generation it was rendered by). Scrolling, geometry and paint stay in the browser: `transcript-view.test.ts`.
+// generation it was rendered by); when a row counts as laid out (`data-seen`); and that WebKit's moves of the position
+// right after a layout or the list's own write (a clamp, a position from before put back: made here) don't leave the end. Scrolling, geometry and paint as a reader sees
+// them stay in the browser: `transcript-view.test.ts`.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor } from "@testing-library/dom";
-import { collected } from "../../../test/until.ts";
 import { PlainList } from "../list/plain-list.tsx";
-
-const pi = ids.workspace("pi");
-const anna = ids.person("anna");
 
 /** A row of the list. */
 type Row = { readonly key: string };
@@ -51,28 +47,21 @@ function heldFrames(run: () => void): { readonly held: ReadonlyMap<number, Frame
 }
 
 describe("the transcript's list", () => {
-	let page: PageStandIns | undefined;
 	let restore: (() => void) | undefined;
 
-	afterEach(async () => {
+	afterEach(() => {
 		restore?.();
 		restore = undefined;
-		await page?.close(context);
-		page = undefined;
 	});
 
 	// A held frame of the list's would read the props through `latest`, keeping the transcript's render scope and its
 	// tool cards.
 	it("queues no frame for a scroll, and keeps nothing of its props once unmounted", async () => {
-		const standIns = await pageStandIns(
-			{ tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" }, as: { person: anna, name: "Anna" } },
-			context,
-		);
-		page = standIns;
+		const page = await componentPage({ builtIns: [] });
 		// What the list's props close over: a retired generation's code, in the transcript.
 		const kept = (() => {
 			const generation = { label: "Scroll to the end" };
-			standIns.render(
+			page.render(
 				<PlainList<Row>
 					rows={NO_ROWS}
 					renderRow={() => (generation.label === "" ? null : null)}
@@ -95,15 +84,157 @@ describe("the transcript's list", () => {
 		);
 		restore = frames.restore;
 		assert.equal(frames.held.size, 0, "the scroll placed the rows at once");
-		standIns.render(null);
+		page.render(null);
 		await waitFor(() =>
 			assert.ok(document.querySelector("[data-transcript-scroller]") === null, "the list unmounted"),
 		);
 		// React's own leftovers of the tree it replaced (the root's previous tree, the last event's target) go with its
 		// next commit and the next event, as on a page after an apply: the remount, then the reader's next input.
-		standIns.render(<button data-next="" type="button" />);
+		page.render(<button data-next="" type="button" />);
 		await waitFor(() => assert.ok(document.querySelector("[data-next]") !== null, "the next commit"));
 		document.querySelector("[data-next]")!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-		assert.ok(await collected([kept]), "nothing the props closed over kept");
+		await page.collectGarbage();
+		assert.equal(kept.deref(), undefined, "nothing the props closed over kept");
+	});
+
+	// Skipped before it was laid out, a row takes the placeholder's height, and the browser moves the reader as the rows
+	// above them shrink (a reload into a gap of the conversation: `rail-search.test.ts`, "reload restores the visible
+	// committed row inside a manually loaded gap").
+	it("marks a row seen only once a frame laid it out, also one arriving while the first rows wait for theirs", async () => {
+		const page = await componentPage({ builtIns: [] });
+		const frames: FrameRequestCallback[] = [];
+		const request = window.requestAnimationFrame;
+		window.requestAnimationFrame = (callback) => frames.push(callback);
+		restore = () => {
+			window.requestAnimationFrame = request;
+		};
+		/** One frame: what was asked for before it. */
+		const frame = () => {
+			for (const callback of frames.splice(0)) callback(performance.now());
+		};
+		const list = (keys: readonly string[]) => (
+			<div style={{ height: 600 }}>
+				<PlainList<Row>
+					rows={["edge", ...keys].map((key) => ({ key }))}
+					renderRow={({ key }) => <p data-row={key} />}
+					anchorOf={(row) => row.key}
+					anchorAliasOf={() => undefined}
+					restoreAnchor={() => false}
+					deferEarlier={false}
+					earlier={false}
+					growing={false}
+					onEarlier={() => {}}
+					toEndLabel="Scroll to the end"
+				/>
+			</div>
+		);
+		const seen = () =>
+			[...document.querySelectorAll("[data-seen] > [data-row]")].map((row) => row.getAttribute("data-row"));
+		const drawn = (key: string) =>
+			waitFor(() => assert.ok(document.querySelector(`[data-row="${key}"]`) !== null, `${key} drawn`));
+		page.render(list(["b", "c"]));
+		await drawn("c");
+		frame();
+		page.render(list(["b", "c", "d"]));
+		await drawn("d");
+		assert.deepEqual(seen(), []);
+		frame();
+		assert.deepEqual(seen(), ["edge", "b", "c"], "the first rows, not the one no frame laid out yet");
+		frame();
+		frame();
+		assert.deepEqual(seen(), ["edge", "b", "c", "d"]);
+	});
+
+	// WebKit lays out the session view once with the list's viewport taller while the dock's row comes in under it, and
+	// clamps the position to that layout's end; the scroll event comes once the viewport is back and the row's room at
+	// the list's end is in, short of the end. Read as the reader leaving, the list stayed there with its to-end button.
+	it("keeps following its end when a layout with a taller viewport clamped its position", async () => {
+		const page = await componentPage({ builtIns: [] });
+		const rows = ["edge", ...Array.from({ length: 40 }, (_, i) => `row ${i}`)].map((key) => ({ key }));
+		page.render(
+			<div data-box="" style={{ height: 400, display: "flex", flexDirection: "column" }}>
+				<PlainList<Row>
+					rows={rows}
+					renderRow={({ key }) => <p style={{ height: 60, margin: 0 }}>{key}</p>}
+					anchorOf={(row) => row.key}
+					anchorAliasOf={() => undefined}
+					restoreAnchor={() => false}
+					deferEarlier={false}
+					earlier={false}
+					growing={false}
+					onEarlier={() => {}}
+					toEndLabel="Scroll to the end"
+				/>
+			</div>,
+		);
+		await page.loaded();
+		const box = document.querySelector<HTMLElement>("[data-box]")!;
+		const scroller = document.querySelector<HTMLElement>("[data-transcript-scroller]")!;
+		const fromEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+		await waitFor(() => assert.ok(scroller.scrollHeight > 1000 && fromEnd() <= 4, "drawn, at its end"));
+		box.style.height = "500px";
+		const clamped = scroller.scrollTop;
+		(scroller.firstElementChild as HTMLElement).style.paddingBlockEnd = "40px";
+		box.style.height = "400px";
+		assert.ok(fromEnd() > 100, `the clamp left it short of the end (${fromEnd()} px, from ${clamped})`);
+		// WebKit's order: the clamp's scroll event before the resize observers. Chromium sends it after them, once the
+		// list's observer pinned the end again.
+		scroller.dispatchEvent(new Event("scroll"));
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		assert.equal(fromEnd(), 0, "at the end again");
+		assert.ok(document.querySelector("[data-transcript-to-end][data-shown]") === null, "no to-end button");
+	});
+
+	// WebKit scrolls a nested scroller on a thread of its own: as a session opens and its composer comes in, the list pins
+	// its end, and a frame later that thread puts back a position it worked out from the layout before, 24 to 96 px
+	// higher, the heights the same (traced in the Mac app). Read as the reader leaving, the list stayed there, and an
+	// earlier page drawn above carried it screens away from the end.
+	it("keeps following its end when a position from before its write comes back with the same heights", async () => {
+		const page = await componentPage({ builtIns: [] });
+		const rows = ["edge", ...Array.from({ length: 40 }, (_, i) => `row ${i}`)].map((key) => ({ key }));
+		page.render(
+			<div style={{ height: 400, display: "flex", flexDirection: "column" }}>
+				<PlainList<Row>
+					rows={rows}
+					renderRow={({ key }) => <p style={{ height: 60, margin: 0 }}>{key}</p>}
+					anchorOf={(row) => row.key}
+					anchorAliasOf={() => undefined}
+					restoreAnchor={() => false}
+					deferEarlier={false}
+					earlier={false}
+					growing={false}
+					onEarlier={() => {}}
+					toEndLabel="Scroll to the end"
+				/>
+			</div>,
+		);
+		await page.loaded();
+		const scroller = document.querySelector<HTMLElement>("[data-transcript-scroller]")!;
+		const content = scroller.firstElementChild as HTMLElement;
+		const fromEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+		await waitFor(() => assert.ok(scroller.scrollHeight > 1000 && fromEnd() <= 4, "drawn, at its end"));
+		// Made after the list's, this observer is told right after it in the same delivery: the list has just pinned the
+		// end for the room coming in at its end, and the old position comes back.
+		const putBack = new Promise<number>((resolve) => {
+			let reports = 0;
+			const watch = new ResizeObserver(() => {
+				// Its first report is the size the rows box has now; the room comes after it.
+				reports += 1;
+				if (reports === 1) {
+					content.style.paddingBlockEnd = "40px";
+					return;
+				}
+				watch.disconnect();
+				const pinned = fromEnd();
+				scroller.scrollTop -= 24;
+				scroller.dispatchEvent(new Event("scroll"));
+				resolve(pinned);
+			});
+			watch.observe(content, { box: "border-box" });
+		});
+		assert.equal(await putBack, 0, "the list pinned the end before the old position came back");
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		assert.equal(fromEnd(), 0, "at the end again");
+		assert.ok(document.querySelector("[data-transcript-to-end][data-shown]") === null, "no to-end button");
 	});
 });

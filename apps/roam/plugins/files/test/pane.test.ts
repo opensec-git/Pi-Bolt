@@ -20,7 +20,7 @@
 // composer's field go in as their chips, the drop zone saying "Drop to mention", and so does an answer's file chip, its
 // path the text for other targets; in an app that takes files (the host bridge's `fileDrag`), a dragged file's row
 // offers the file and answers its single-use address, a folder's none, and the drag the app carries over the page and
-// drops on the field goes in as its chip. On page stand-ins (`pane-stand-ins.test.tsx`, ERNDL-1768): a spot naming a
+// drops on the field goes in as its chip. In component tests (`pane.component.test.tsx`, ERNDL-1768): a spot naming a
 // file shows its folder, a folder in the File pane opens in the Files pane, a refused path says so, and without a
 // location the pane starts at This device's home or says no machine is there; the tree's More too. A drop on a folder's
 // row and Retry are `files-tree.test.ts`'s; "Upload here…" on a phone `files-rows.test.ts`'s. Screenshots go to
@@ -34,8 +34,19 @@ import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, DESKTOP, PHONE, SHOTS } from "@earendil-works/pi-roam/v1/testing";
 import { address, moved, settledArea } from "../../../test/coding-area.ts";
-import { addView, at, historyMoves, press } from "../../../test/page-tools.ts";
+import {
+	addView,
+	at,
+	gatedFrames,
+	gateFrames,
+	historyMoves,
+	PAINTED,
+	press,
+	recordFrames,
+	releaseFrames,
+} from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
+import { openStep, showSteps } from "../../../test/steps-page.ts";
 import {
 	drop,
 	FILE,
@@ -646,6 +657,67 @@ describe("the Files pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			await w.close();
 		}
 	});
+
+	for (const [source, selector] of [
+		["tree's link", '[data-files-entry="alias.txt"]'],
+		["command's link", '[data-tools-path="src/app.ts"]'],
+		["answer's chip", '[data-transcript-markdown] [data-mention-open="pi.files.file"]'],
+	] as const)
+		it(`Back to Chat during the ${source} lookup leaves the file closed`, async () => {
+			const w = await filesWorld(DESKTOP);
+			try {
+				const { page } = w;
+				const { browser } = page;
+				const file = join(w.dir, "src", "app.ts");
+				await recordFrames(page);
+				if (source === "tree's link") {
+					await symlink(file, join(w.dir, "alias.txt"));
+					await page.open(address(w.path));
+					await addView(page, PANE);
+					await showing(w, w.dir);
+					await gateFrames(page, "alias.txt");
+				} else {
+					await page.server.host.root(async (ctx) => {
+						const writer = await ctx.get(TranscriptAnswer, { session: w.session });
+						await writer.call({ tool: "bash", what: "tsc", result: "src/app.ts:1:3 - error" }, ctx);
+						await writer.answer({ text: `See \`${file}\`.` }, ctx);
+					}, context);
+					await page.open(address(w.path));
+					await showSteps(page, 1);
+					await openStep(page, 0);
+					await gateFrames(page, file);
+				}
+				await press({ page }, selector);
+				await gatedFrames(page);
+				await browser.back();
+				await at(page, address(w.path));
+				const seen = (await historyMoves(page)).length;
+				// Both panes stay mounted. Wait for Files.info's reply (the file's name and path), not just the send.
+				await browser.evaluate(`window.gate.held[0][0].addEventListener("message", function replied({ data }) {
+					const reply = new TextDecoder().decode(data);
+					if (!reply.includes('"name":"app.ts"') || !reply.includes(${JSON.stringify(file)})) return;
+					this.removeEventListener("message", replied);
+					window.foundFile = true;
+				})`);
+				await releaseFrames(page);
+				await browser.wait("window.foundFile === true");
+				await browser.evaluate(PAINTED);
+				await moved(page, seen, [], "no late file open after Back");
+				assert.equal(
+					await browser.evaluate(
+						`document.querySelector('[data-files-file], [data-files-link-found], [data-path-found]') === null`,
+					),
+					true,
+				);
+				// A new press on the entry Back landed on still opens it.
+				await press({ page }, selector);
+				await at(page, address(w.path, piece(w, file, FILE)));
+				await text(w, "export const app = 1;");
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		});
 
 	it("opens a file an answer names beside the conversation from its chip", async () => {
 		const w = await filesWorld(DESKTOP);

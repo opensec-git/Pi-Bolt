@@ -80,7 +80,9 @@ small file:
   macOS and Linux platform `node_modules/@esbuild/<platform>/` with the npm package's own `package.json` and
   `bin/esbuild -> ../../../../node/bin/esbuild`, which esbuild resolves (its `lib/main.js`, by
   `require.resolve("@esbuild/<platform>/bin/esbuild")`, through links). `<build>` is the build's version: its commit's
-  committer time in UTC to the minute (`202612140837`), as the Mac app's (`apps/roam-mac/scripts/build-app.sh`).
+  committer time in UTC to the minute (`202612140837`), as the Mac app's (`apps/roam-mac/scripts/build-app.sh`). The
+  piece says it in `node_modules/@earendil-works/pi-roam/build.json` (`{ "build": "202612140837" }`), which `pi-roam
+  status` shows: several builds share one version.
 
 A file's name says what is in it, and a name never comes back with other bytes: the Node pin, the esbuild version, the
 pi-env version and the build are in the names. Archives are gzip, not xz: `tar -xzf` works on every system the machine
@@ -164,10 +166,11 @@ the current one"; dl still takes both.
 ## dl.earendil.com
 
 dl (`src/dl/` in the earendil-pkg repository, its README's "Pi Roam manifests") registers `pi-roam` with the channels
-`nightly` and `stable`, published only by `pi-roam-mac-release.yml` on main from a job of the GitHub environment of
-the Mac app's variant of that channel, as that variant's own app is: `nightly` from `pi-roam-mac-dev-release`, the dev
-app's, `stable` from `pi-roam-mac-release`, the public app's, whose reviewers approve the job. A feed named `*.json` is a manifest,
-published through the path the XML feeds take (newest run wins, listed files never change). A publish is refused unless:
+`nightly` and `stable`, published only by `pi-roam-mac-release.yml` on main from a job of the GitHub environment of the
+Mac app's variant of that channel, as that variant's own app is: `nightly` from `pi-roam-mac-dev-release`, the dev
+app's, `stable` from `pi-roam-mac-release`, the public app's, whose reviewers approve the job together with the app's
+publish. A feed named `*.json` is a manifest, published through the path the XML feeds take (newest run wins, listed
+files never change). A publish is refused unless:
 
 - the body is UTF-8 JSON, one object; every object has exactly its keys, none twice (`JSON.parse` keeps the last of two,
   the installer's `grep` the first);
@@ -201,8 +204,8 @@ checks by its sha256 and its entries before it unpacks it (`apps/roam-mac/script
 assembles the app's runtime from the tar (`apps/roam-mac/scripts/payload.sh`: the Pi Roam piece, the darwin-arm64 Node
 piece and every pi-env piece, each checked against the manifest, the Pi Roam piece's links replaced by what they name);
 for the nightly and stable channels, when its `plan` job says the run publishes (main, `ci.yml` passed, newer than the
-channel's: `apps/roam-mac/scripts/channel.sh`'s rule) and the app's and the release scripts' tests passed too,
-`publish-cli` runs step 3.
+channel's: `apps/roam-mac/scripts/channel.sh`'s rule) and the app's and the release scripts' tests and the signed app's
+`verify` passed too, `publish-cli` runs step 3.
 
 1. `npm run pieces:roam:local -- --out <dir>` (`scripts/install-pieces.ts`) writes the pieces and the manifest into a
    folder laid out as the channel (`manifest.json`, `files/<file>`):
@@ -230,8 +233,10 @@ channel's: `apps/roam-mac/scripts/channel.sh`'s rule) and the app's and the rele
    token for dl, and checks that dl serves the manifest byte for byte. It is a job of its own in the environment of the
    channel's Mac app variant (`pi-roam-mac-dev-release` for `nightly`, `pi-roam-mac-release` for `stable`), as dl
    requires the token's `environment` claim, naming none of its secrets: an environment's secrets reach only a job that
-   names them, so the signing and Sparkle keys stay out of it. A failed signing or notarization of the app does not hold
-   back the pieces, nor the reverse.
+   names them, so the Sparkle key stays out of it (the signing keys are in another environment). It waits for the app's
+   `verify`, so on `stable` it waits for its approval together with the app's publish and one approval releases both
+   (until the command line has a workflow of its own): a failed signing, notarization or check of the app holds back the
+   pieces, a failed publish of one does not hold back the other.
 
 ## On disk
 
@@ -267,7 +272,9 @@ install/
   place (a piece's folder is whole or absent; one already there is trusted, as its name never comes back with other
   bytes), then points `previous` at the old build and switches `current`: a new link beside it renamed over it (`mv
   -T`, `mv -h` on macOS; a plain `mv` would move it into the folder the old link names). A running server keeps the
-  paths it started with, its workers too, until `pi-roam restart`.
+  paths it started with, its workers too, until `pi-roam restart`, run from the new build: it replaces a server of any
+  build ([base.md](base.md), "`pi-roam restart`"). Nothing has to stop first, on Windows neither: a build is a folder of
+  its own, put beside the running one's; only removing a build waits until nothing runs from it.
 - **An install from before the pieces were renamed** has its builds in `install/p4/<build>/`, each in the same layout.
   The installer never moves one, as a Pi may run from its paths: a build there counts as installed, `current` and
   `previous` may name either folder, new builds go into `pi-roam/`, and so does a reinstalled one. Pruning treats both

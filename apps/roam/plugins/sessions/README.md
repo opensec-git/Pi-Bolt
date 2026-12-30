@@ -32,6 +32,10 @@ location, and gives places Session defaults, what new sessions made below them s
 - **Chat mode**: a person's message to the people in a session (`ChatEntry`) that the agent doesn't act on; the next
   message a person sends the agent carries what was said since it last heard (a `<chat>` block after the sender
   block). Whom a message goes to is each person's own choice in their composer (the transcript plugin's).
+- **What a session spent** (`SessionSpend`, on its worker): every conversation's spend by kind (the main one and each
+  subagent, archived ones too) and its newest answer's cost, read off the views the worker already follows for its
+  reports, so a page shows the session's total without holding every subagent's transcript; the composer's cost figure
+  draws it (the transcript plugin's).
 - **Page parts** other plugins place: the folder picker (`LocationPicker`), where a session runs (`SessionLocation`), a
   session row's status mark (`SessionMark`), the first-login ask (`FirstLogin`), a side pane's conversation picker
   (`ConversationPicker`: the Files and Changes panes choose whose folder or repository they show), and the move
@@ -50,12 +54,12 @@ location, and gives places Session defaults, what new sessions made below them s
   reads another's (Read there, Viewer).
 - `configure({ session?, name?, model?, thinking?, location?, shared?, opensWith? })`: changes only the fields given.
   As the main agent, `model` and `location` change the session's default and your conversation; a subagent changes
-  only its own model and location. `location` is `{ folder, machine? }` (a full path; a machine by id or a name only
-  one machine here has; needs Work there). `location: null`: a subagent works where the agent that spawned it works
-  again; for the main agent the session and its conversation then work nowhere (no folder: file tools and commands
-  cannot run), and so do new conversations and subagents without a location of their own. `thinking` alone changes the
-  level of the model you run on now. `name` and `opensWith` need Rename, `shared` Share (Admin). Model and location
-  apply from your next tool call and next request.
+  only its own model (`null`: the main agent's as it is now) and location. `location` is `{ folder, machine? }` (a full
+  path; a machine by id or a name only one machine here has; needs Work there). `location: null`: a subagent works where
+  the agent that spawned it works again; for the main agent the session and its conversation then work nowhere (no
+  folder: file tools and commands cannot run), and so do new conversations and subagents without a location of their
+  own. `thinking` alone changes the level of the model you run on now. `name` and `opensWith` need Rename, `shared`
+  Share (Admin). Model and location apply from your next tool call and next request.
   With `session` the main agent changes another session as a person would (Configure on its agent thing, Editor).
 - `archive()`: archives your own session once this run ends with your answer (main agent only; needs Move in the
   session, Editor; only when asked). Answers `{ archives: "when this run ends" }`.

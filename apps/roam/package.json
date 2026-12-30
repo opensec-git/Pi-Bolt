@@ -1,6 +1,6 @@
 {
 	"name": "@earendil-works/pi-roam",
-	"version": "1.11.0",
+	"version": "1.12.0",
 	"description": "Pi Roam: one Pi per person (the server, its command `pi-roam`, and the API plugins import)",
 	"type": "module",
 	"repository": {
@@ -42,10 +42,10 @@
 			"types": "./dist/src/api/v1/testing.d.ts",
 			"import": "./dist/src/api/v1/testing.js"
 		},
-		"./v1/testing/page": {
-			"source": "./src/api/v1/testing-page.ts",
-			"types": "./dist/src/api/v1/testing-page.d.ts",
-			"import": "./dist/src/api/v1/testing-page.js"
+		"./v1/testing/component": {
+			"source": "./src/api/v1/testing-component.ts",
+			"types": "./dist/src/api/v1/testing-component.d.ts",
+			"import": "./dist/src/api/v1/testing-component.js"
 		},
 		"./v1/testing/register": {
 			"source": "./src/api/v1/testing-register.ts",
@@ -120,9 +120,9 @@
 		"test": "node --disable-warning=ExperimentalWarning scripts/test.ts",
 		"test:page": "node --disable-warning=ExperimentalWarning scripts/test.ts --page",
 		"test:timings": "node --disable-warning=ExperimentalWarning scripts/test.ts --record",
-		"test:recipes": "node --conditions=source --disable-warning=ExperimentalWarning --test --test-timeout=120000 --test-force-exit --test-reporter=dot \"docs/recipes/*/test/*.test.ts\" && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit --test-reporter=dot \"docs/recipes/*/test/*.test.tsx\"",
+		"test:recipes": "node --conditions=source --disable-warning=ExperimentalWarning --test --test-timeout=120000 --test-force-exit --test-reporter=dot \"docs/recipes/*/test/*.test.ts\" && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit --test-reporter=dot \"docs/recipes/*/test/*.test.tsx\"",
 		"examples:write": "node --conditions=source --disable-warning=ExperimentalWarning scripts/write-examples.ts",
-		"test:examples": "node --conditions=source --disable-warning=ExperimentalWarning src/bin.ts plugin check examples/hello && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"examples/*/test/*.test.ts\" && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"examples/*/test/*.test.tsx\"",
+		"test:examples": "node --conditions=source --disable-warning=ExperimentalWarning src/bin.ts plugin check examples/hello && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"examples/*/test/*.test.ts\" && node --conditions=source --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"examples/*/test/*.test.tsx\"",
 		"test:bench": "node --conditions=source --disable-warning=ExperimentalWarning --test --test-timeout=120000 --test-force-exit --test-reporter=dot \"bench/test/*.test.ts\"",
 		"test:release": "node --conditions=source --disable-warning=ExperimentalWarning --test --test-concurrency=1 --test-timeout=900000 --test-force-exit \"test/release/*.test.ts\""
 	},
@@ -136,20 +136,20 @@
 		"@codemirror/language": "6.13.1",
 		"@codemirror/state": "6.7.6",
 		"@codemirror/view": "6.44.3",
-		"@earendil-works/chord": "1.11.0",
+		"@earendil-works/chord": "1.12.0",
 		"@earendil-works/design-tokens": "0.2.3",
 		"@earendil-works/elanor-code-themes": "0.1.1",
 		"@earendil-works/elanor-fonts": "0.3.0",
 		"@earendil-works/elanor-icons-react": "0.1.0",
-		"@earendil-works/elanor-markdown": "0.3.0",
-		"@earendil-works/elanor-react": "0.3.0",
-		"@earendil-works/pi-ai": "1.11.0",
-		"@earendil-works/pi-codemode": "1.11.0",
-		"@earendil-works/pi-durable": "1.11.0",
-		"@earendil-works/pi-env": "1.11.0",
+		"@earendil-works/elanor-markdown": "0.3.1",
+		"@earendil-works/elanor-react": "0.3.3",
+		"@earendil-works/pi-ai": "1.12.0",
+		"@earendil-works/pi-codemode": "1.12.0",
+		"@earendil-works/pi-durable": "1.12.0",
+		"@earendil-works/pi-env": "1.12.0",
 		"@earendil-works/pi-images": "0.1.1",
-		"@earendil-works/pi-mcp": "1.11.0",
-		"@earendil-works/pi-schema": "1.11.0",
+		"@earendil-works/pi-mcp": "1.12.0",
+		"@earendil-works/pi-schema": "1.12.0",
 		"@lezer/highlight": "1.2.5",
 		"@types/react": "19.2.14",
 		"@types/react-dom": "19.2.3",
@@ -161,33 +161,22 @@
 		"quickjs-wasi": "3.6.2",
 		"react": "19.3.0",
 		"react-dom": "19.3.0",
-		"semver": "7.8.5",
+		"semver": "7.8.6",
 		"shiki": "4.4.3",
 		"ws": "8.23.2"
 	},
 	"peerDependencies": {
-		"@testing-library/dom": "^10.4.2",
-		"@testing-library/user-event": "^14.6.14",
-		"jsdom": "^31.0.1"
+		"@testing-library/dom": "^10.4.2"
 	},
 	"peerDependenciesMeta": {
 		"@testing-library/dom": {
 			"optional": true
-		},
-		"@testing-library/user-event": {
-			"optional": true
-		},
-		"jsdom": {
-			"optional": true
 		}
 	},
 	"devDependencies": {
-		"@earendil-works/pi-telemetry": "1.11.0",
+		"@earendil-works/pi-telemetry": "1.12.0",
 		"@testing-library/dom": "10.4.2",
-		"@testing-library/user-event": "14.6.14",
-		"@types/jsdom": "30.0.0",
 		"@types/semver": "7.7.1",
-		"jsdom": "31.0.1",
 		"rolldown": "1.2.14"
 	}
 }

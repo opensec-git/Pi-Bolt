@@ -262,7 +262,7 @@ export class SourcesBase implements PluginSources {
 	/** Writes `line` to the server's log, terminal controls stripped (it may hold a command's or Chord's text). */
 	readonly #log = (line: string): void => this.#options.log(shown(line));
 	/** The Chord names marked for install now (a folder source among them: its dependencies changed). */
-	#installMarks: readonly string[] = [];
+	#installMarks: Pick<PluginMarks, "install" | "restart"> = { install: [], restart: [] };
 	readonly #listing = new FollowedValue<SourcesListing & ReadonlyJson>({ kind: "starting" });
 	readonly listed: FollowAttach<SourcesListing> = this.#listing.attach;
 
@@ -598,13 +598,14 @@ export class SourcesBase implements PluginSources {
 		if (marks !== undefined) this.#marksChanged(marks.value);
 	}
 
-	/** Chord's marks now: the list republished when what is marked for install changed (a folder's dependencies). */
+	/**
+	 * The marks now: the list republished when what is marked for install changed (a folder's dependencies), or which of
+	 * those installs only a restart loads (the last Apply's judgement).
+	 */
 	#marksChanged(marks: PluginMarks): void {
-		const { install } = marks;
-		const same =
-			install.length === this.#installMarks.length && install.every((name, at) => name === this.#installMarks[at]);
-		if (same) return;
-		this.#installMarks = install;
+		const { install, restart } = marks;
+		if (sameNames(install, this.#installMarks.install) && sameNames(restart, this.#installMarks.restart)) return;
+		this.#installMarks = { install, restart };
 		if (this.#listing.value.kind === "ready") this.#publishListing();
 	}
 
@@ -1550,4 +1551,9 @@ function linkedAt(staged: Staged, copies: string): string {
 	if (staged.copy !== undefined) return copyPackage(copies, staged.copy);
 	// Staged without a copy: a folder source, its artifact its folder.
 	return staged.artifact.kind === "dir" ? staged.artifact.path : "";
+}
+
+/** Whether two lists of names are the same, in the same order. */
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((name, at) => name === b[at]);
 }

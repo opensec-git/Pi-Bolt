@@ -11,8 +11,8 @@
 // reads the query with `useCommandMenuQuery`, sets it with `useCommandMenuInput` (a continue: a folder's path to list
 // its subfolders) and adds chips of its own with `useCommandMenuChip`. The field starts with a chip per page of the
 // stack (its title, the row picked to open it), then the top page's own chips; Backspace in the empty field takes the
-// last chip away (the page's last own, else the page: up one), a chip's press takes it and those after it away, and
-// Tab on a row that goes on (`onContinue`) runs that. Escape and Back close the menu whole (one sheet).
+// last chip away (the page's last own, else the page: up one, closing a menu opened on that page), a chip's press
+// takes it and those after it away, and Tab on a row that goes on (`onContinue`) runs that. Escape and Back close the menu whole (one sheet).
 // Each command's ⋯ offers "Change keys…" to open Keyboard shortcuts on that command (`openKeysFor`).
 
 import { Autocomplete } from "@base-ui/react/autocomplete";
@@ -44,6 +44,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/kit";
 import {
 	createContext,
+	Fragment,
 	type ReactNode,
 	type RefObject,
 	use,
@@ -70,6 +71,12 @@ import { messages } from "./messages.ts";
 import { MenuInput, type MenuInputValue, MenuQuery } from "./own.web.ts";
 
 /**
+ * The keyboard handling of a phone drawer with fields; none on Android (ERNDL-1987, until Base UI 1.10): the page resizes
+ * with the keyboard there, which the provider misses, so it refocused a held field and closed its Paste menu.
+ */
+const DrawerKeyboard = /Android/.test(navigator.userAgent) ? Fragment : Drawer.VirtualKeyboardProvider;
+
+/**
  * A page in the menu's stack: the root page, or one a handler answered or a control opened, with its title (its chip;
  * none for a page a key's handler answered: the base hands the menu no title).
  */
@@ -88,7 +95,7 @@ export type CommandMenuViewProps = {
 	readonly focused: Element | null;
 	readonly stack: readonly MenuEntry[];
 	readonly pick: MenuPick["pick"];
-	/** Keeps the stack's first `depth` pages, the root page for none: a chip taken away. */
+	/** Keeps the stack's first `depth` pages, the root page for none (the menu closed if it opened on a page). */
 	readonly back: (depth: number) => void;
 	/** Closes the menu whole. */
 	readonly close: () => void;
@@ -248,7 +255,7 @@ function Popup(props: {
 		// inside the drawer so there is only one focus trap, backdrop and dismissal.
 		return (
 			<Drawer.Root open onOpenChange={onOpenChange}>
-				<Drawer.VirtualKeyboardProvider>
+				<DrawerKeyboard>
 					<Drawer.Portal>
 						<Drawer.Backdrop />
 						<Drawer.Viewport className={styles.viewport}>
@@ -268,7 +275,7 @@ function Popup(props: {
 							</Drawer.Popup>
 						</Drawer.Viewport>
 					</Drawer.Portal>
-				</Drawer.VirtualKeyboardProvider>
+				</DrawerKeyboard>
 			</Drawer.Root>
 		);
 	}

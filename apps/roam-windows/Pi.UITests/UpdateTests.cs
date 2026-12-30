@@ -1,9 +1,11 @@
 // The app's updates end to end (ERNDL-1388), on the packages `tools/vm update-test` makes in `PI_UPDATE` (test-signed,
-// this PC's architecture, their feed `https://localhost:8765/Pi.appinstaller`): `old.msixbundle` (N-1),
+// this PC's architecture, a variant's, the dev one unless it is told another, their feed
+// `https://localhost:8765/Pi.appinstaller`), whose Name the tests read from the channel's file: `old.msixbundle` (N-1),
 // `new.msixbundle` (N, whose only changed file is Pi.exe), `Pi.appinstaller` (the channel's file naming N) and
 // `other.msixbundle` (signed with another certificate). FeedServer plays dl.earendil.com (ERNDL-1608). The suite runs
-// on a PC where Pi has no data (the data folder moved aside and put back at its end); each test installs N-1 as the
-// person does, with no last check kept (so the app checks at launch), and launches it from Start's AUMID:
+// on a PC where Pi has no data (the data folder moved aside and put back at its end, or by the next run after a killed
+// one: DataAside.cs); each test installs N-1 as the person does, with no last check kept (so the app checks at
+// launch), and launches it from Start's AUMID:
 // - the app finds N and downloads it, under 3 MB, while its page stays shown and answers UI Automation (the download
 //   held open meanwhile); Restart to Update, clicked with real input, ends on N, started again by Windows with
 //   `--updated`; quitting and launching once no process of the package runs ends on N too (a launch right after
@@ -13,10 +15,10 @@
 // - no network, a 404 and a bundle of another signer each leave N-1, the only package of its family, nothing of the
 //   other signer installed, and no Restart to Update once the check ended;
 // - removing the package leaves the data folder.
-// The 3 MB test measures the first download of N on this PC: tools/vm removes every staged Earendil.PiDev before the
-// suite, and MSTest runs it first (declaration order); a test before it that staged N would make it fail, not pass.
-// The packages of the test certificates' families installed before go first, and once the tests end (a release-signed
-// Earendil.PiDev stays).
+// The 3 MB test measures the first download of N on this PC: tools/vm removes every staged package of its test
+// certificates before the suite, and MSTest runs it first (declaration order); a test before it that staged N would
+// make it fail, not pass. The packages of the test certificates' families installed before go first, and once the
+// tests end (a release-signed package of the same Name stays).
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Management;
@@ -33,15 +35,19 @@ namespace Pi.UITests;
 [DoNotParallelize]
 public sealed class UpdateTests
 {
-	const string Name = "Earendil.PiDev";
 	/// <summary>The port of the packages' feed address (tools/vm update-test).</summary>
 	const int Port = 8765;
 	/// <summary>How long a check, a download and Windows' part of an update may take in a VM.</summary>
 	static readonly TimeSpan Patience = TimeSpan.FromMinutes(3);
 
 	static readonly PackageManager Packages = new();
-	static readonly string Data = Path.Combine(
-		Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Name);
+	/// <summary>The packages' Name, the channel's file's.</summary>
+	static string name = null!;
+
+	/// <summary>Their app's data folder (its package's Name), the person's moved aside while the suite runs.</summary>
+	static DataAside data = null!;
+
+	static string Data => data.Data;
 	static string folder = null!;
 	static PackageVersion oldVersion;
 	static PackageVersion newVersion;
@@ -50,8 +56,6 @@ public sealed class UpdateTests
 	static string publisher = null!, otherPublisher = null!;
 	static FeedServer? server;
 
-	/// <summary>Where the person's own data folder waits while the suite runs.</summary>
-	static readonly string Aside = $"{Data}.update-test-{Guid.NewGuid():n}";
 	/// <summary>
 	/// Whether the suite owns the data folder: the person's was moved aside (or there was none). Only then does the
 	/// suite remove it at its end.
@@ -66,13 +70,17 @@ public sealed class UpdateTests
 			?? throw new InvalidOperationException("PI_UPDATE names no folder: run tools/vm update-test");
 		var bundle = XDocument.Load(Path.Combine(folder, "Pi.appinstaller")).Root!.Elements()
 			.Single(element => element.Name.LocalName == "MainBundle");
+		name = (string)bundle.Attribute("Name")!;
 		newVersion = PackageVersion.Parse((string)bundle.Attribute("Version")!)!.Value;
 		newBundlePath = new Uri((string)bundle.Attribute("Uri")!).AbsolutePath;
 		publisher = (string)bundle.Attribute("Publisher")!;
 		otherPublisher = BundlePublisher(Path.Combine(folder, "other.msixbundle"));
 		// The channel's layout on dl.earendil.com (ERNDL-1608), as tools/vm packs it: a bundle under files/.
-		StringAssert.StartsWith(newBundlePath, "/files/Pi_", StringComparison.Ordinal);
-		if (Directory.Exists(Data)) Directory.Move(Data, Aside);
+		StringAssert.StartsWith(newBundlePath, "/files/", StringComparison.Ordinal);
+		// A killed run's aside first: then the person's data folder, whichever it is, goes aside.
+		data = new DataAside(name, "update-test");
+		data.PutBack();
+		data.MoveAside();
 		ownsData = true;
 	}
 
@@ -104,7 +112,7 @@ public sealed class UpdateTests
 		finally
 		{
 			PiApp.RemoveFolder(Data);
-			if (Directory.Exists(Aside)) Directory.Move(Aside, Data);
+			data.PutBack();
 		}
 	}
 
@@ -253,7 +261,7 @@ public sealed class UpdateTests
 		{
 			try
 			{
-				return process.MainModule?.FileName.Contains($"{Name}_{version}_", StringComparison.Ordinal) == true;
+				return process.MainModule?.FileName.Contains($"{name}_{version}_", StringComparison.Ordinal) == true;
 			}
 			catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
 			{
@@ -335,8 +343,8 @@ public sealed class UpdateTests
 	/// <summary>The test packages' family (their name and signer) installed for this user.</summary>
 	static IEnumerable<Package> Mine() => Of(publisher);
 
-	/// <summary>The Earendil.PiDev packages of <paramref name="signer"/> installed for this user.</summary>
-	static IEnumerable<Package> Of(string signer) => Packages.FindPackagesForUser(string.Empty, Name, signer);
+	/// <summary>The packages of the tests' Name and of <paramref name="signer"/> installed for this user.</summary>
+	static IEnumerable<Package> Of(string signer) => Packages.FindPackagesForUser(string.Empty, name, signer);
 
 	/// <summary>The publisher the bundle at <paramref name="path"/> names in its manifest.</summary>
 	static string BundlePublisher(string path)
@@ -355,8 +363,8 @@ public sealed class UpdateTests
 	}
 
 	/// <summary>
-	/// Removes the test packages' family and the other signer's installed for this user: a release-signed Earendil.PiDev
-	/// stays.
+	/// Removes the test packages' family and the other signer's installed for this user: a release-signed package of
+	/// the same Name stays.
 	/// </summary>
 	static async Task Remove()
 	{

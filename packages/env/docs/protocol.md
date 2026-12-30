@@ -64,7 +64,7 @@ request finishes with `aborted` and the program keeps running.
 
 File operations run on a fixed pool of worker threads; `exec`, `pty`, `process` and `watch` run on their own threads.
 `ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` are answered in arrival order by the
-thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order. Results, errors, pings and `watch` events are sent before queued
+thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
 command output, and results with payloads above 64 KiB queue behind output too, so a slow link delays bulk data, not
 replies. Output of a command without an output window waits while more than 4 MiB of output is unsent, which slows the
 command as a full pipe would.
@@ -91,7 +91,7 @@ places Pi's folders there ([paths.md](paths.md)); `tmpdir` follows the remote No
 `driveCwds` (Windows' `=C:` variables) are what Node's `path.resolve` falls back to for drive-relative paths. `exe` is
 the full path of the running binary, which a client runs to start its other modes (`pi-env http`); older daemons omit
 it, and so does a system that cannot tell. `features` lists operations added to protocol 1 after its first release
-(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`); older daemons omit the field and refuse those operations as
+(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `stagedWrite`); older daemons omit the field and refuse those operations as
 unknown, so clients check it first. `pty` marks a daemon that runs terminals on every system: Unix daemons always did,
 Windows daemons before it answered `pty` with `ENOTSUP`. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
@@ -103,6 +103,9 @@ File operations take `{ path }` (and the listed fields) and return `{}` unless n
 | `realpath` | | `{ path }` |
 | `write` | `append`, `parents?` (default true), `keep?`, payload | creates missing parents like Node's recursive `mkdir`, opens like `writeFile` (`w`) or `appendFile` (`a`), writes the payload; with `keep`, `{ handle }` for `writeChunk` |
 | `writeChunk` | `handle`, payload | appends to a kept write handle; after a failed chunk, later chunks fail with `EBADF` |
+| `write` with `stage` | `size`, `parents?`, payload | feature `stagedWrite`: `{ handle }` of a staged write of `size` bytes, the payload at its start; nothing on disk changes until `commit`. The daemon holds the whole content in memory meanwhile; a size it cannot reserve fails with `ENOMEM`. Closing the handle or losing the connection drops it |
+| `stageChunk` | `handle`, `offset`, payload | places the payload at `offset` of a staged write; chunks may arrive in any order; one outside `size` or over an earlier chunk fails with `EINVAL` |
+| `commit` | `handle` | writes a staged write's content like `write` (`w`) and drops the handle, also on failure; fails with `EINVAL` before touching the file if bytes are missing |
 | `truncate` | `size` | |
 | `fsync` | | |
 | `fsyncdir` | | feature `fsyncdir`: flushes the directory's list of names (`flushDir`); a path that is no directory fails with `ENOTDIR` |
@@ -165,7 +168,8 @@ payload. With `window { maxBytes, maxLines, minIntervalMs, bytesPerSecond }`, ou
 caller's commits, at most one output frame per command is unsent, and output followed by more than the window is
 replaced by `skipped { bytes, newlines, endsWithNewline }` on the next event, which carries all output after it
 (`ShellOutputInfo.skipped`). The result is `{ exitCode, spillPath? }`; failures are errors with codes `timeout` or
-`aborted` (carrying `spillPath`), `shell_unavailable`, `spawn_error`, or `unknown` (spill failure).
+`aborted` (carrying `spillPath`, and `exitCode` and `exitedAfterMs` when the process had exited before, so only what it
+left running still wrote to its pipes), `shell_unavailable`, `spawn_error`, or `unknown` (spill failure).
 
 `watch { targets, mode?, pollIntervalMs?, maxDirectories? }` runs Durable's `NodeFileWatcher` in the daemon. `targets`
 are `{ path, recursive, exclude: { hidden, names } }`. Once coverage is established, an event `{ kind: "ready", mode }`
@@ -256,18 +260,21 @@ nobody closed exits on its own 24 hours after the end (`ENDED_LIFETIME` in `hold
 ### Where holders live
 
 Each holder has a metadata file in a private runtime folder, `<tmpdir>/pi-env-<user>` (`tmpdir` as in `hello`), and is
-reached through a Unix socket beside it or, on Windows, a named pipe. On Unix `<user>` is the uid and the folder is
-created with mode 0700. It is not `XDG_RUNTIME_DIR`: systemd-logind removes that folder when the user's last
-session ends, as when the only SSH connection drops, and the next connection would not find the holders. The daemon
-refuses (`EACCES`) a runtime folder, or a scope folder in it, that is not a directory owned by the user or that the
-group or others may enter. Each scope has a folder named by the first 12 hex digits of its SHA-256 (short: macOS
-allows socket paths of 103 bytes and its `TMPDIR` takes about 49); the holder checks the scope itself, so a collision
-does not mix scopes. In it, `<id>.sock` is the socket and `<id>.json` the metadata:
-`{ holder, pid, scope, tag, cols, rows, startedAt, exitCode, end }` (`holder` is the holder's pid; `exitCode` and `end`
-are `null` while the program runs). A socket path too long for the system fails the `pty` request with `ENAMETOOLONG`.
-`ptyList` removes the files of holders that are gone (the socket is missing or refuses connections; a holder renames
-its socket into place only once it listens). A holder checks every 5 seconds that its socket and metadata are still in
-place and recreates the folders, the socket and the metadata if a cleaner of temporary files removed them.
+reached through a Unix socket beside it or, on Windows, a named pipe. On macOS, when the holders' socket paths would not
+fit below `tmpdir` (a long `TMPDIR`, such as a Nix shell's), the runtime folder is in the per-user temporary folder
+instead (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, what `TMPDIR` names by default): daemons with different `TMPDIR`s, too
+long or the default, then find the same holders ([paths.md](paths.md), "Short paths for sockets"). On Unix `<user>` is
+the uid and the folder is created with mode 0700. It is not `XDG_RUNTIME_DIR`: systemd-logind removes that folder when
+the user's last session ends, as when the only SSH connection drops, and the next connection would not find the holders.
+The daemon refuses (`EACCES`) a runtime folder, or a scope folder in it, that is not a directory owned by the user or
+that the group or others may enter. Each scope has a folder named by the first 12 hex digits of its SHA-256 (short:
+macOS allows socket paths of 103 bytes and its `TMPDIR` takes about 49); the holder checks the scope itself, so a
+collision does not mix scopes. In it, `<id>.sock` is the socket and `<id>.json` the metadata: `{ holder, pid, scope,
+tag, cols, rows, startedAt, exitCode, end }` (`holder` is the holder's pid; `exitCode` and `end` are `null` while the
+program runs). A socket path too long for the system (elsewhere than macOS) fails the `pty` request with `ENAMETOOLONG`.
+`ptyList` removes the files of holders that are gone (the socket is missing or refuses connections; a holder renames its
+socket into place only once it listens). A holder checks every 5 seconds that its socket and metadata are still in place
+and recreates the folders, the socket and the metadata if a cleaner of temporary files removed them.
 
 The holder accepts connections only from processes of its own user (`SO_PEERCRED`, `getpeereid`).
 

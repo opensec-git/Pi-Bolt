@@ -80,6 +80,13 @@ export const catalog = {
 		whyOff: "wird ausgeschaltet",
 		whySource: "neue Version installiert",
 		restartFileCount: (count: number) => (count === 1 ? "1 Datei" : `${formatNumber(count)} Dateien`),
+		restartInstallsWhy: (count: number) =>
+			count === 1
+				? "Neustart erforderlich: Abhängigkeiten eines Plugins geändert"
+				: `Neustart erforderlich: Abhängigkeiten von ${formatNumber(count)} Plugins geändert`,
+		restartInstallCount: (count: number) => (count === 1 ? "1 Plugin" : `${formatNumber(count)} Plugins`),
+		restartInstalls:
+			"Abhängigkeiten, die erst ein Neustart lädt (Pakete, die Node geladen hält): npm install in ihren Ordnern ausführen, dann neu starten:",
 		restartPolicyWhy: "Neustart erforderlich: Geräterichtlinie geändert",
 		restartPolicy: "Geräterichtlinie",
 		policyChanged: (fields: readonly string[], origins: readonly string[]) =>
@@ -99,6 +106,7 @@ export const catalog = {
 		stateFailedChanged: "fehlgeschlagen · inzwischen geändert",
 		stateChanged: "geändert",
 		stateInstall: "zu installieren",
+		stateInstallRestart: "Neustart nötig",
 		stateRunning: "läuft",
 		stateRefused: "abgelehnt",
 		stateRefusedRunning: "abgelehnt · läuft noch",
@@ -112,6 +120,7 @@ export const catalog = {
 		lineFailed: "Fehlgeschlagen",
 		lineChanged: "Geändert",
 		lineInstall: "Muss installiert werden",
+		lineInstallRestart: "Muss installiert werden, dann ein Neustart",
 		lineOffPending: "Aus · noch nicht überall entfernt",
 		lineOnPending: "An · läuft noch nicht überall",
 		needs: (count: number) => (count === 1 ? "Braucht 1 Plugin" : `Braucht ${formatNumber(count)} Plugins`),
@@ -229,6 +238,8 @@ export const catalog = {
 		sourceRefused: (why: string) => `Von der Geräterichtlinie nicht erlaubt: ${why}`,
 		sourceNeedsPiRoam: (range: string, runs: string) => `Braucht Pi Roam ${range}, hier läuft ${runs}`,
 		sourceDepsChanged: (folder: string) =>
+			`Abhängigkeiten geändert: npm install in ${folder} ausführen, dann Anwenden`,
+		sourceDepsChangedRestart: (folder: string) =>
 			`Abhängigkeiten geändert: npm install in ${folder} ausführen, dann dieses Pi neu starten`,
 		upToDate: "Aktuell",
 		updateAvailable: (version: string) => `Update verfügbar: ${version}`,
@@ -258,6 +269,9 @@ export const catalog = {
 		hostReloaded: "neu geladen",
 		hostStopped: "angehalten",
 		hostFailed: "fehlgeschlagen",
+		buildFailedNoHost: (plugin: string) => `${plugin} · Build fehlgeschlagen (kein Host hat es ausgeführt)`,
+		applyInstallsWaiting: (plugins: string) => `Wartet auf npm install: ${plugins}`,
+		applyInstallsRestart: (plugins: string) => `Braucht einen Neustart von Pi: ${plugins}`,
 		applyFailedShort: "Fehlgeschlagen",
 		changesShort: (count: number) => (count === 1 ? "1 Änderung" : `${formatNumber(count)} Änderungen`),
 		connecting: "Verbindung wird hergestellt…",

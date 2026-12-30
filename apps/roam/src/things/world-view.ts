@@ -5,9 +5,9 @@
 // window holds (`project`).
 //
 // Built on open: its candidates (a plan over the cache's indexes when `where` gives one, else every candidate under its
-// scope), admitted for its viewer by the World's rules (a line: the owner, or counted there, or, in a children list, on
-// its viewer's paths to presence, inert; a thing: an owner viewer whose route there keeps a tick), kept by `where`,
-// sorted once. After a commit the World touches the candidates a change can concern, or marks the view stale (built
+// scope), admitted for its viewer by the World's rules (a line: a viewer with a role there, or, in a children list, on
+// its viewer's paths to presence, inert; a thing: a viewer whose role on it, where it lives, gives a tick), kept by
+// `where`, sorted once. After a commit the World touches the candidates a change can concern, or marks the view stale (built
 // again at the end of that commit's `apply`).
 //
 // A time window in `where` (`within`) is measured against the view's moment, read from the World's clock once per
@@ -24,7 +24,9 @@
 // for each of the k touched rows of a view of n. One pass: every held row tested once against the touched keys (a Map
 // read, about a comparison's cost), the touched ones dropped and evaluated again, and the kept ones merged back (one
 // comparison a held row): about n. So a settle takes the pass when k * log2(n) > n (a mass removal: an archive, a group
-// taken out), else one by one.
+// taken out), else one by one. A view ordering by places takes the pass too (`settleWhole`) where a touched row stood in a
+// place its viewer came to or left in the commit, or that is gone: a place's name is in a viewer's order only while they
+// are present there, and only who is present now is known, so the order that row had can't be told.
 //
 // A comparison allocates nothing: the row being placed or found has its order computed once (`Decorated`); the row it
 // is compared with is read field by field as far as the comparison needs, its records through reused keys, its viewer's
@@ -84,16 +86,22 @@ export type ViewerState = {
 /** What a view reads of the World besides its caches. */
 export type WorldReads = {
 	readonly c: Caches;
-	/** Whether `state` sees line `line` (the owner, or counted there). */
+	/** Whether `state` sees line `line` (a role there; the server every one). */
 	seesLine(state: ViewerState, line: WorkspaceLine): boolean;
-	/** Whether owner `state` sees thing `row` living in `workspace` (a route there keeps a tick). */
-	ownerSeesThing(state: ViewerState, row: ThingLine, workspace: WorkspaceId): boolean;
+	/** Whether `state` sees thing `row` living in `workspace` (their role on it there gives a tick). */
+	seesThing(state: ViewerState, row: ThingLine, workspace: WorkspaceId): boolean;
 	/**
-	 * The place key of `workspace` for viewer `state`: from below the root down to it, each workspace's folded name
-	 * (`sort`) where the viewer is present, else its id (no hidden name leaves the server in a row's order), joined by
-	 * `PATH_SEPARATOR`; memoized per viewer for containers.
+	 * The place key of `workspace` for viewer `state`: from below the root down to it, the folded name (`sort`) of each
+	 * workspace the viewer is present in, with `apart`'s id after it, joined by `PATH_SEPARATOR`; nothing of one they
+	 * aren't in, so what is in a hidden place stands in the nearest above it they are in. Memoized per viewer for
+	 * containers.
 	 */
 	pathNames(state: ViewerState, workspace: WorkspaceId): string;
+	/**
+	 * What keeps line `line`, one viewer `state` is present in, apart from another of its name in their place keys: its own
+	 * id where the workspace right above it is hidden from them (nothing in the key names that one), else `""`.
+	 */
+	apart(state: ViewerState, line: WorkspaceLine): string;
 	/** `state`'s memoized place key of `workspace` (a container's), else `undefined`. */
 	knownNames(state: ViewerState, workspace: WorkspaceId): string | undefined;
 	/** Kind `kind`'s summary in use (a thing kind's or a workspace kind's). */
@@ -171,6 +179,10 @@ export type ViewCounts = {
 	sorted: number;
 	/** Candidates evaluated (a build's, a settle's). */
 	evaluated: number;
+	/** Rows a commit named to it, each as often as it did (`touch`). */
+	touched: number;
+	/** Candidates walked under a line a commit reached (`candidatesAt`). */
+	walked: number;
 	passes: number;
 };
 
@@ -222,7 +234,15 @@ export class View {
 	resolved: Resolved;
 	/** The row fields its where, sort and group read (a change of another field leaves its order alike). */
 	reads: ReadonlySet<string> = new Set();
-	readonly counts: ViewCounts = { decorated: 0, compared: 0, sorted: 0, evaluated: 0, passes: 0 };
+	readonly counts: ViewCounts = {
+		decorated: 0,
+		compared: 0,
+		sorted: 0,
+		evaluated: 0,
+		touched: 0,
+		walked: 0,
+		passes: 0,
+	};
 	/** Whether its spec no longer resolves (a mark or a summary field no longer declared): it holds nothing. */
 	#unresolved = false;
 	/** The sorts' comparator, counted (one function for its life: a sort allocates no comparator). */
@@ -468,14 +488,16 @@ export class View {
 	}
 
 	/**
-	 * The candidates a change at line `line` (inside its scope, not its scope itself) can reach: the line and, for a
-	 * deep view, every candidate under it.
+	 * The candidates a change at line `line`, inside a deep view's scope and not the scope itself, can reach: the line, if
+	 * it selects its kind, and every one under it.
 	 */
 	*candidatesAt(line: WorkspaceLine): Generator<Candidate> {
-		yield { table: "line", workspace: line.workspace };
-		if (this.spec.depth === "here") return;
 		const scope = this.#w.c.workspaces.get({ workspace: this.spec.under });
-		if (scope !== undefined) yield* this.#candidatesUnder(line, scope);
+		if (scope === undefined) return;
+		for (const candidate of this.#candidatesUnder(line, scope)) {
+			this.counts.walked++;
+			yield candidate;
+		}
 	}
 
 	/**
@@ -483,6 +505,7 @@ export class View {
 	 * only takes the old one's slot; a touch to evaluate wins over a swap.
 	 */
 	touch(candidate: Candidate, swap: boolean): void {
+		this.counts.touched++;
 		const id = candidateKey(candidate);
 		const known = this.#touches.get(id);
 		if (known !== undefined && (swap || !known.swap)) return;
@@ -501,6 +524,15 @@ export class View {
 		const n = this.rows.length + k;
 		if (k * Math.log2(n + 1) > n) this.#pass();
 		else this.#oneByOne(befores);
+	}
+
+	/**
+	 * Applies what was touched in one pass, looking for no row by the order it had: a commit after which that order can't
+	 * be told (the file's head).
+	 */
+	settleWhole(): void {
+		this.#readNow();
+		this.#pass();
 	}
 
 	/**
@@ -672,9 +704,10 @@ export class View {
 			case "kind":
 				return compareText(row.kind, other);
 			case "where":
-				// The names down to the row, the row's own last (a line's from its own record).
+				// The names down to the row, the row's own last (a line's from its own record, as its own place key).
 				if (isThing(ref)) return this.#comparePlace(at, row.sort, other);
-				return ref.parent === NO_PARENT ? compareText("", other) : this.#comparePlace(ref.parent, ref.sort, other);
+				if (ref.parent === NO_PARENT) return compareText("", other);
+				return compareJoined(this.#placeNames(ref.parent), ref.sort, this.#w.apart(this.state, ref), "", other);
 		}
 	}
 
@@ -685,10 +718,12 @@ export class View {
 	 */
 	#comparePlace(workspace: WorkspaceId, tail: string, other: string): number {
 		const known = this.#containerKey(workspace);
-		if (known !== undefined) return compareJoined(known, tail, "", other);
+		if (known !== undefined) return compareJoined(known, tail, "", "", other);
 		const line = this.#lineOf(workspace);
-		if (line === undefined || line.parent === NO_PARENT) return compareJoined("", tail, "", other);
-		return compareJoined(this.#w.pathNames(this.state, line.parent), this.#partOf(line), tail, other);
+		if (line === undefined || line.parent === NO_PARENT) return compareJoined(tail, "", "", "", other);
+		const above = this.#w.pathNames(this.state, line.parent);
+		if (!this.#w.seesLine(this.state, line)) return compareJoined(above, tail, "", "", other);
+		return compareJoined(above, line.sort, this.#w.apart(this.state, line), tail, other);
 	}
 
 	/** The place key of workspace `workspace` (see `#comparePlace`), built: a decorated row's. */
@@ -696,9 +731,9 @@ export class View {
 		const known = this.#containerKey(workspace);
 		if (known !== undefined) return known;
 		const line = this.#lineOf(workspace);
-		return line === undefined || line.parent === NO_PARENT
-			? ""
-			: join(this.#w.pathNames(this.state, line.parent), this.#partOf(line));
+		if (line === undefined || line.parent === NO_PARENT) return "";
+		const above = this.#w.pathNames(this.state, line.parent);
+		return this.#w.seesLine(this.state, line) ? join(above, line.sort, this.#w.apart(this.state, line)) : above;
 	}
 
 	/**
@@ -711,11 +746,6 @@ export class View {
 		if (known !== undefined || this.#old?.lines.has(workspace) === true) return known;
 		const holds = this.#w.c.workspaces.index("children").get(workspace).size > 0;
 		return holds ? this.#w.pathNames(this.state, workspace) : undefined;
-	}
-
-	/** A leaf's own part of its place key: its folded name where its viewer is present, else its id. */
-	#partOf(line: WorkspaceLine): string {
-		return this.#w.seesLine(this.state, line) ? line.sort : line.workspace;
 	}
 
 	/** Workspace `workspace`'s line: before the commit inside a lookup, else now. */
@@ -821,8 +851,8 @@ export class View {
 		if (row === undefined || !this.resolved.thingKinds.has(row.kind)) return undefined;
 		const placed = c.places.get({ thing: candidate.thing });
 		const place = placed === undefined ? undefined : c.workspaces.get({ workspace: placed.workspace });
-		if (placed === undefined || place === undefined || !this.#inScopePlace(place)) return undefined;
-		if (!this.#w.ownerSeesThing(this.state, row, placed.workspace)) return undefined;
+		if (placed === undefined || place === undefined || !this.holdsThingsOf(place)) return undefined;
+		if (!this.#w.seesThing(this.state, row, placed.workspace)) return undefined;
 		return this.#kept(candidate.thing, row) ? placed : undefined;
 	}
 
@@ -833,7 +863,8 @@ export class View {
 		return scope !== undefined && line.pathText.startsWith(scope.pathText);
 	}
 
-	#inScopePlace(place: WorkspaceLine): boolean {
+	/** Whether what lives in workspace `place` is in its scope. */
+	holdsThingsOf(place: WorkspaceLine): boolean {
 		if (this.spec.depth === "here") return place.workspace === this.spec.under;
 		if (this.spec.depth === "below" && this.#w.isLeaf(place.kind)) return false;
 		const scope = this.#w.c.workspaces.get({ workspace: this.spec.under });
@@ -928,8 +959,10 @@ export class View {
 				return row.kind;
 			case "where":
 				// The names down to the row, the row's own last (a line's from its own record).
-				if (isThing(ref)) return join(this.#placeNames(at), row.sort);
-				return ref.parent === NO_PARENT ? "" : join(this.#placeNames(ref.parent), ref.sort);
+				if (isThing(ref)) return join(this.#placeNames(at), row.sort, "");
+				return ref.parent === NO_PARENT
+					? ""
+					: join(this.#placeNames(ref.parent), ref.sort, this.#w.apart(this.state, ref));
 		}
 	}
 
@@ -1011,20 +1044,26 @@ const INERT: ChildRow["presence"] = { kind: "inert" };
 const SUMMARY = "summary.";
 const SEPARATOR_CODE = PATH_SEPARATOR.charCodeAt(0);
 
-/** `head` and `tail` joined by `PATH_SEPARATOR` (`head` empty: `tail`). */
-export function join(head: string, tail: string): string {
-	return head === "" ? tail : `${head}${PATH_SEPARATOR}${tail}`;
+/**
+ * The texts `a`, `b`, `c` joined by `PATH_SEPARATOR`, an empty one left out with its separator, as `compareJoined` reads
+ * them (the root has no name; a name of marks alone folds to none).
+ */
+export function join(a: string, b: string, c: string): string {
+	let joined = a;
+	if (b !== "") joined = joined === "" ? b : `${joined}${PATH_SEPARATOR}${b}`;
+	if (c !== "") joined = joined === "" ? c : `${joined}${PATH_SEPARATOR}${c}`;
+	return joined;
 }
 
 /**
- * The texts `a`, `b`, `c` joined by `PATH_SEPARATOR` (an empty one left out with its separator) against `other`, code
- * unit by code unit as comparing the joined text would, without building it.
+ * The texts `a`, `b`, `c`, `d` joined by `PATH_SEPARATOR` (an empty one left out with its separator) against `other`,
+ * code unit by code unit as comparing the joined text would, without building it.
  */
-export function compareJoined(a: string, b: string, c: string, other: string): number {
+export function compareJoined(a: string, b: string, c: string, d: string, other: string): number {
 	let at = 0;
 	let first = true;
-	for (let part = 0; part < 3; part++) {
-		const text = part === 0 ? a : part === 1 ? b : c;
+	for (let part = 0; part < 4; part++) {
+		const text = part === 0 ? a : part === 1 ? b : part === 2 ? c : d;
 		if (text === "") continue;
 		if (!first) {
 			if (at === other.length) return 1;

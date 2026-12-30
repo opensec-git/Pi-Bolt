@@ -50,6 +50,47 @@ describe("An open autocomplete menu follows edits and cursor moves", () => {
 			assert.deepStrictEqual(submitted, []);
 		}
 	});
+
+	it("refreshes when an extension's editor inserts a typed character without handleInput()", async () => {
+		const editor = new Editor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme);
+		editor.setAutocompleteProvider(
+			new CombinedAutocompleteProvider([{ name: "settings" }, { name: "model" }], process.cwd()),
+		);
+		// pi-powerline-footer's editor calls this private method for every printable key.
+		const direct = editor as unknown as { insertCharacter(char: string): void };
+		for (const char of "/mo") {
+			direct.insertCharacter(char);
+			await setImmediate();
+		}
+		const lines = editor.render(80);
+		assert.ok(lines.some((line) => line.includes("model")));
+		assert.ok(!lines.some((line) => line.includes("settings")));
+	});
+
+	it("asks the provider once per typed character", async () => {
+		const editor = new Editor(new TuiMainScreen(new VirtualTerminal()), defaultEditorTheme);
+		let checks = 0;
+		let queries = 0;
+		editor.setAutocompleteProvider({
+			shouldTriggerFileCompletion: () => {
+				checks++;
+				return true;
+			},
+			getSuggestions: async () => {
+				queries++;
+				return { items: ["src/", "scripts/"].map((value) => ({ value, label: value })), prefix: "" };
+			},
+			applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }),
+		});
+		editor.handleInput("\t");
+		await setImmediate();
+		assert.ok(editor.isShowingAutocomplete());
+		checks = 0;
+		queries = 0;
+		editor.handleInput("s");
+		await setImmediate();
+		assert.deepStrictEqual({ checks, queries }, { checks: 1, queries: 1 });
+	});
 });
 
 describe("Queued Tab completion", () => {

@@ -299,7 +299,9 @@ server: its `send` is `SessionHarness.submit` with the author the server code de
   describe their fields yet; descriptions in Chord's helpers are open work
   ([ERNDL-1597 Chord: schema helpers take field descriptions, so tools explain their fields to the model](https://linear.app/earendil/issue/ERNDL-1597)).
 - **Values for scripts.** A tool behind code mode declares `structuredOutputSchema` and returns `structuredOutput`
-  on every success (`answered(value)` gives both); `output` is the model's text. A text-only tool declares `str()`.
+  on every success (`answered(value)` gives both); `output` is the model's text. Only scripts and other tools read
+  the value: a direct tool can check `api.caller` (`"model"` or `"tools"`) before costly work for it, but still
+  returns one. A text-only tool declares `str()`.
   `defineTool` (from `/v1/worker/harness`; `/v1/worker`'s is Durable's, which types no value) types the value by the
   schema (`CodeModeReply`): a success without it, or with a value of another shape, fails the type check; an error
   result (`isError: true`) and a park may leave it out. An object answer must be a JSON object, so `obj({})` (a
@@ -676,17 +678,17 @@ there is refused ("one lives there already").
 A subagent's tools allowlist (`SessionSettings.conversations[key].tools`, the main agent's choice on A) becomes the
 conversation's Durable tools filter (`tool-allowlist.ts`), made from the tools installed now and again when they change
 (a namespace's tools only by its name, whole: an exact name selects only a tool the model calls, never a namespace's
-member; the subagent tools a subagent may call, `pi__subagents__tools__send`, `__answer` and `__list`, always, with
-code mode and its section, so every subagent can message the main agent and its siblings; else code mode only when the
-allowlist names `codemode` or a code-mode namespace). No allowlist (`null`) is every tool the main agent has. Either way
+member; with any tool given, the subagent tools a subagent may call, `pi__subagents__tools__send`, `__answer` and
+`__list`, with code mode and its section, so it can message the main agent and its siblings; an empty allowlist gives
+nothing, no code mode either, so what a subagent reads reaches others only through its answer). No allowlist (`null`) is every tool the main agent has. Either way
 a tool kept to the main conversation (`scope: "main"`: the subagents' spawn, update and stop, the agent to agent tools,
 a kind's own tools so scoped) is never granted (`mainOnlyTool`), and the main agent's list of what it may give
 (`pi__subagents__tools__list`) leaves out a namespace whose tools all are;
 a one-shot subagent's reply schema (`reply`) becomes a direct `reply` tool in an extension only its conversation selects
 (`reply.ts`: the harness's base selection leaves every reply extension out), installed once and uninstalled when the
 subagent is archived; its `afterTools` hook ends the run after a round in which a `reply` call passed (the
-always-installed `pi.harness.replies` extension's task). A subagent's model cleared (`model: null`) takes its owner
-conversation's agent's model again. Settings that ended before any were known (`known: false`) want nothing anywhere.
+always-installed `pi.harness.replies` extension's task). A subagent's row with `model: null` takes its owner
+conversation's agent's model. Settings that ended before any were known (`known: false`) want nothing anywhere.
 The subagents plugin (`plugins/subagents/`) owns the rest: the subagent tools (behind code mode), their anchor and carrier tasks, the
 archive follower ([target-api.md](target-api.md) §9, "Subagents").
 

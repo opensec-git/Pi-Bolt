@@ -5,20 +5,23 @@
 //
 // The effects:
 // - `ask`: the Pi's command channel (CommandChannel.swift): only a running Pi is used as it is;
+// - `compare`: whether the running Pi is one the app started from an older build than the bundle's: its process runs
+//   from a copy of the runtime, whose build says when it was made (RuntimeCopies.swift);
 // - `copy`: the copy of the bundle's payload in the runtime root, made once per run and shared with the pi-roam that
 //   lists this Mac's Pis (RuntimeCopies.swift: a start runs the copy of the app's own payload; `Current`, backups and
 //   pruning are the updater's, ERNDL-1385), and meanwhile the login shell's environment (LoginEnvironment.swift: about
 //   a second, measured);
 // - `warm`: the copy's `node --version`;
-// - `start`: the copy's `pi-roam start` (`pi-roam --pi <name> start` for a named Pi) in that environment with the app's
-//   home folder as `HOME` (PiRoamCommand.swift's `piRoamEnvironment`), from the home folder, as a person's `pi-roam` starts it.
-//   Its standard output carries an owner link: never read. A failure shows Pi Roam's last line, and the log it names
-//   (`… see <path>`): the app hardcodes no path of the Pi's files;
+// - `start`: the copy's `pi-roam [--pi <name>] start`, bounded, in that environment with the app's home folder as
+//   `HOME`, from there (PiRoamCommand.swift's `piRoamEnvironment`). Its output carries an owner link: never read. A
+//   failure shows Pi Roam's last line and the log it names: the app hardcodes no path of the Pi's files;
+// - `restart`: the copy's `pi-roam restart`, run as the start is: it stops the Pi that runs and starts the copy's;
 // - `stop`: the copy's `pi-roam [--pi <name>] stop`, bounded, in the app's own environment, when the person switches
-//   the Pi off or answers Stop to the question whether to keep the Pis running (LocalPis.swift); `stop()` returns once
+//   the Pi off or answers Stop when asked whether to keep the Pis running (LocalPis.swift); `stop()` returns once
 //   it ended, for the quit that waits for it.
 // Each step's failure of the app's own is logged with its details; the cover says it in its words.
 
+import Darwin
 import Foundation
 import OSLog
 
@@ -86,16 +89,39 @@ final class LocalPi {
 		apply(.leftOff)
 	}
 
+	/// The directory of Pis listed the Pi, `running` or stopped: a running one is compared with the app's build.
+	func seen(running: Bool) {
+		apply(.seen(running: running))
+	}
+
+	/// A restart of the outdated Pi from the app's own build: the person's Restart Now.
+	func restartAsked() {
+		apply(.restartAsked)
+	}
+
 	/// A stop, unless a start or a stop runs: the person's switch.
 	func stopAsked() {
 		apply(.stopAsked)
 	}
 
-	/// A stop, unless a start runs: the person's Stop answer; returns once the stop under way, this one or an earlier
-	/// one, ended.
+	/// A stop: the person's Stop answer; returns once it ended, or the one under way before it.
+	///
+	/// A start or restart under way ends first: the app quits after this, and would leave the Pi it starts running.
 	func stop() async {
+		while state.isStarting { await changed() }
 		apply(.stopAsked)
 		await stopping?.value
+	}
+
+	/// Returns at the next change of state.
+	private func changed() async {
+		await withCheckedContinuation { continuation in
+			var follower: UUID?
+			follower = follow { [weak self] _ in
+				if let follower { self?.unfollow(follower) }
+				continuation.resume()
+			}
+		}
 	}
 
 	/// Calls `handler` at each change of state, on the main actor as it happens, after the followers before it, until
@@ -135,6 +161,12 @@ final class LocalPi {
 				// directory that is not the owner's.
 				apply(.asked(answered: (try? await channel.origin()) != nil))
 			}
+		case .compare(let payload):
+			let (channel, copies) = (channel, copies)
+			Task {
+				guard let pid = try? await channel.serverPid() else { return }
+				apply(.compared(older: await copies.runsOlder(pid, than: payload)))
+			}
 		case .copy(let payload):
 			let environment = environment
 			Task {
@@ -157,37 +189,64 @@ final class LocalPi {
 				apply(.failed(.node))
 			}
 		case .start(let copy, let environment):
-			let arguments = Self.arguments(copy, name, "start")
-			let startDeadline = startDeadline
-			Task {
-				let outcome: ChildOutcome
-				do {
-					outcome = try await ChildProcess.run(
-						copy.node, arguments, environment: piRoamEnvironment(environment), directory: .homeDirectory,
-						deadline: startDeadline)
-				} catch {
-					Logger.localPi.error(
-						"local Pi: pi-roam did not start: \(String(describing: error), privacy: .public)")
-					return apply(.failed(.notSpawned))
-				}
-				switch outcome.end {
-				case .exited(0):
-					apply(.startEnded)
-				case .timedOut:
-					apply(.failed(.timedOut))
-				case .exited, .signalled:
-					let line = outcome.lastErrorLine
-					Logger.localPi.error(
-						"local Pi: pi-roam start ended \(String(describing: outcome.end), privacy: .public)")
-					apply(.failed(.roam(line: line, log: line.flatMap(Self.logNamed(in:)))))
-				}
-			}
+			Task { apply(await started(copy, by: "start", [], environment, deadline: startDeadline)) }
+		case .restart(let copy, let environment):
+			Task { apply(await restarted(copy, environment)) }
 		case .stop(let payload):
 			stopping = Task {
 				await runStop(payload)
 				stopping = nil
 				apply(.stopEnded)
 			}
+		}
+	}
+
+	/// Runs the copy's `pi-roam restart` in `environment` unless there is no older build's Pi left to replace.
+	///
+	/// The person may have answered long after the question. The server is named to `pi-roam restart`, which replaces no
+	/// other that took its place since; one that does not answer may be anyone's and is left as it is.
+	private func restarted(_ copy: RuntimeCopy, _ environment: [String: String]) async -> LocalPiMachine.Event {
+		let pid: pid_t
+		do {
+			pid = try await channel.serverPid()
+			guard let payload = machine.payload, await copies.runsOlder(pid, than: payload) else { return .startEnded }
+		} catch CommandChannelError.noPi {
+			return .gone
+		} catch {
+			Logger.localPi.error(
+				"local Pi: not restarted, it does not say who it is: \(String(describing: error), privacy: .public)")
+			return .failed(.notAnswering)
+		}
+		// The stop's time on top of the start's.
+		return await started(
+			copy, by: "restart", ["--replacing", "\(pid)"], environment, deadline: Self.stopDeadline + startDeadline)
+	}
+
+	/// Runs the copy's `pi-roam <command>` (`start` or `restart`) with `flags` in `environment`, at most `deadline`:
+	/// `startEnded`, or `failed`.
+	private func started(
+		_ copy: RuntimeCopy, by command: String, _ flags: [String], _ environment: [String: String], deadline: Duration
+	) async -> LocalPiMachine.Event {
+		let outcome: ChildOutcome
+		do {
+			outcome = try await ChildProcess.run(
+				copy.node, Self.arguments(copy, name, command) + flags, environment: piRoamEnvironment(environment),
+				directory: .homeDirectory, deadline: deadline)
+		} catch {
+			Logger.localPi.error("local Pi: pi-roam did not start: \(String(describing: error), privacy: .public)")
+			return .failed(.notSpawned)
+		}
+		switch outcome.end {
+		case .exited(0):
+			return .startEnded
+		case .timedOut:
+			return .failed(.timedOut)
+		case .exited, .signalled:
+			let line = outcome.lastErrorLine
+			let end = String(describing: outcome.end)
+			Logger.localPi.error(
+				"local Pi: pi-roam \(command, privacy: .public) ended \(end, privacy: .public)")
+			return .failed(.roam(line: line, log: line.flatMap(Self.logNamed(in:))))
 		}
 	}
 

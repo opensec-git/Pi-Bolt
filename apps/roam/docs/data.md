@@ -7,6 +7,10 @@ nothing stored is edited in place. Chord refuses a store whose recorded version 
 object fails `broken`, its data unread. For the things store that stops the Pi, as dropping a column from the records
 table (`things.records`) in place at version 1 would.
 
+A version bump is reviewed by a person with an impact assessment on existing plugins and data, and we aim for few of
+them: prefer a change that needs none (a new table, an optional column, a new value), since every migration is a risk
+of breaking someone's data (Pi Roam's process.md, "Who decides", a developers' doc not shipped with the package).
+
 ## What is stored, and what versions it
 
 | Stored | Its version | A change is |
@@ -18,6 +22,9 @@ table (`things.records`) in place at version 1 would.
 | a shared text (`<plugin>Plugin.textServer`) | the base's, one for every text's log and snapshot documents (`<name>-log`, `<name>-snapshot`; `TEXT_STORE_VERSION` in `text-source.ts`): no plugin chooses it | a base change: a higher version with the base's migration of both |
 | pending makes' input | the kind's `version` | `Prev.evolve(…)`, `accepts` for older holders |
 | a contract (`local`, `remote`) | the wire's `version` | `evolve`: nothing stored migrates with it |
+
+Rows kept by a session or a person are removed once that one is gone for good, by the plugin that keeps them:
+[plugins.md](plugins.md) §7, "Rows of a session or a person go with it".
 
 An older store migrates when its object activates, one version at a time (a restored backup too:
 `store/import-migration.ts`); a fresh store gets the newest version. A store newer than the code is refused.

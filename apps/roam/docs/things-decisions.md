@@ -3683,3 +3683,44 @@ builds it.
      - **The page:** Move is offered only where Share's check holds: a place's own Share (`usePlaceActs`' `moveTo`,
        the rail's and the Settings' Move), a thing row's `shares` (`RailRow.shares`, the row sheet, the thing's
        Settings); a bare row never offers Move.
+
+## A Selection of things is everyone's (2026-12-25)
+
+274. DECIDED (Mario, 2026-12-24: "there must be a reason this is owner only? figure it out. seems like a shitty limit";
+     target §14 "Selections"): **a person present in a Selection's workspace holds it whatever it selects, and gets the
+     things they may see.** How, below, is what we built and why. Amends target §14, which kept a Selection of thing
+     kinds to an owner and the server.
+     - **Why it was an owner's:** no reason was written down. It came with the first World views (ERNDL-1379,
+       2026-12-01), built for Super Admin's "Everything", when a thing could be linked into several workspaces with
+       ticks given per link: who saw a row was a union over links and rows, and an owner was the one viewer for whom it
+       was simple. Both are gone: a thing lives in one place and people have roles (228), Super Admin is removed (232).
+     - **The rule is the one there is:** the viewer's role on the thing where it lives gives at least one tick of its
+       kind for people (`AccessRules.letInAtPlace`, which `ThingPlace` answers by). No rule of its own, so a Selection
+       shows exactly what opens. An owner and the server see what they saw.
+     - **A role on one thing alone** puts its row in, in a place the person isn't present in: `ThingPlace` answers for it,
+       `Locate` finds it at its home and its page opens; `ThingsList` is empty there because it lists a place to those
+       present in it, which a Selection above the place is not about. Rejected: leaving the row out (the one way to find
+       what was shared would be its link).
+     - **That row carries the id of its direct place** (`parent`), never its name, though the person isn't present there
+       (Mario agreed, 2026-12-25). The order was that no name or id of such a place leaves the server; this one tells them
+       nothing new: opening the thing needs it, its link names it, and `ThingPlace` answers it to the same person
+       (`Locate`, `Workspace` and `TargetNames` even name the place and those above to them, as the way there). The
+       other way: `parent` empty, and each open asks where the thing is first.
+     - **Nothing tells of a hidden place above it,** neither name nor id, for things and for workspaces alike (Mario
+       agreed, 2026-12-25): in an order by place, what is in a hidden place stands in the nearest above it the viewer is
+       present in, and a place right below a hidden one has its own id after its name, so two of one name stay apart.
+       Before, the order of every Selection, sessions' too, had the ids of the hidden places on the way.
+     - **Agents** still hold none: nothing asks for it, and what an agent reaches comes through its tools.
+     - **Found on the way:** an owner's Selection grouped or sorted by place kept the things of a session archived or
+       removed: a row is looked for by the order it had, and a place's name is in that order only while the viewer is
+       present there, which nobody is once it is gone. The same would have hit every person given or losing a role at a
+       place. So where a row of a view was in a place its viewer came to or left in a commit, or that is gone, or left it
+       in that commit, the view goes over its rows once (`View.settleWhole`), as a mass change does; where none was, it
+       doesn't (a session's Private flag would else cost every list by place a pass over all its rows).
+     - **In children lists (target §8), older than this:** a place shown inert only because it leads to a session stayed
+       there, by name, once that session was archived or removed. `PresencePaths` now tells a list which workspaces came
+       onto its viewer's paths or left them, whatever the cause, instead of each kind of change guessing the row.
+     - **Cost:** a row what a session's costs, and one index read of the thing's own role rows (`docs/performance.md`,
+       "People's Selections"). A role row on a thing, the maker's among them, used to build every view of its party around
+       the thing's place again; it now evaluates that thing's row in them. One at a place holding others built a view
+       over it again whole; it now evaluates what is under the place, for sessions too.

@@ -115,20 +115,52 @@ describe("a configured provider's models", () => {
 			first: await account.bound({ model: first }, context),
 			second: await account.bound({ model: second }, context),
 		};
+		assert.ok(
+			before.first?.revision !== undefined && before.second?.revision !== undefined,
+			"both models bound before the override",
+		);
 		const defined = account.defined.value;
 		const config = await holding(maker, ws, thing, (ref) =>
 			ref.setOverride!({ model: first, patch: { contextWindow: 4321 } }, context),
 		);
 		assert.deepEqual(config.modelOverrides, { [first]: { contextWindow: 4321 } });
 		const now = await account.bound({ model: first }, context);
-		assert.notEqual(now?.revision, before.first?.revision, "the overridden model has a new revision");
+		assert.notEqual(now?.revision, before.first.revision, "the overridden model has a new revision");
 		assert.equal(now?.setup, config.revision);
-		assert.equal((await account.bound({ model: second }, context))?.revision, before.second?.revision);
+		assert.equal((await account.bound({ model: second }, context))?.revision, before.second.revision);
 		assert.notEqual(account.defined.value, defined, "a new composition");
 		const view = await holding(maker, ws, thing, (ref) => ref.model!({ model: first }, context));
 		assert.equal(view.effective.contextWindow, 4321);
 		assert.notEqual(view.catalog?.contextWindow, 4321);
 		assert.equal(view.custom, false);
+	});
+
+	// #13464
+	it("list the thinking levels an override or a custom model's map leaves", async () => {
+		const { maker, ws, thing, first } = await made("Lev");
+		const custom = "my-thinker" as ModelId;
+		const sparse = { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" };
+		await holding(maker, ws, thing, async (ref) => {
+			const watch = await ref.models.watch(context);
+			/** Waits until the list has `model` at `levels`. */
+			const lists = (model: ModelId, levels: readonly string[]) =>
+				until(
+					ref.models,
+					({ rows }) => {
+						const now = rows.find((row) => row.model === model)?.thinkingLevels;
+						return now?.length === levels.length && now.every((level, at) => level === levels[at]);
+					},
+					within(`${model} at ${levels.join(", ")}`, context),
+				);
+			await ref.setOverride!({ model: first, patch: { reasoning: true, thinkingLevelMap: sparse } }, context);
+			await lists(first, ["low", "high", "max"]);
+			const definition = { id: custom, reasoning: true, thinkingLevelMap: { minimal: null, max: "max" } };
+			await ref.setModel!({ model: custom, definition }, context);
+			await lists(custom, ["off", "low", "medium", "high", "max"]);
+			await ref.setOverride!({ model: first, patch: { reasoning: false } }, context);
+			await lists(first, ["off"]);
+			await watch.stop();
+		});
 	});
 
 	it("list a custom model, defined without headers and shown as added", async () => {

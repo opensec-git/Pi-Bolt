@@ -367,7 +367,7 @@ describe("pi-bolt compile takes the packages Pi-Bolt loads", () => {
 		const npm = (name: string) => join(agentDir, "npm", "node_modules", name);
 		packageAt(npm("pi-codex-goal"), "pi-codex-goal", "1.0.0", ["index.ts"]);
 		packageAt(npm("pi-web-access"), "pi-web-access", "0.41.0", ["dist/index.js"]);
-		packageAt(npm("opensec-pi-fff"), "opensec-pi-fff", "0.11.0", ["src/index.ts"]);
+		packageAt(npm("opensec-pi-todo"), "opensec-pi-todo", "0.11.0", ["src/index.ts"]);
 		packageAt(join(agentDir, "plugins", "pi-todo"), "pi-todo", "1.0.0", ["index.ts"]);
 		const bundle = packageAt(join(agentDir, "pi-bolt-bundles", "pi-bolt-web-access"), "pi-bolt-web-access", "1.0.0", [
 			"extensions/a.ts",
@@ -381,7 +381,7 @@ describe("pi-bolt compile takes the packages Pi-Bolt loads", () => {
 				piBolt: {
 					packagesOverlay: true,
 					packages: [
-						"npm:opensec-pi-fff@0.11.0",
+						"npm:opensec-pi-todo@0.11.0",
 						"-plugins/pi-todo",
 						"pi-bolt-bundles/pi-bolt-web-access",
 						"-npm:pi-web-access",
@@ -401,10 +401,10 @@ describe("pi-bolt compile takes the packages Pi-Bolt loads", () => {
 				entries: [join(npm("pi-codex-goal"), "index.ts")],
 			},
 			{
-				source: "npm:opensec-pi-fff@0.11.0",
+				source: "npm:opensec-pi-todo@0.11.0",
 				kind: "npm",
-				root: npm("opensec-pi-fff"),
-				entries: [join(npm("opensec-pi-fff"), "src", "index.ts")],
+				root: npm("opensec-pi-todo"),
+				entries: [join(npm("opensec-pi-todo"), "src", "index.ts")],
 			},
 			{
 				source: "pi-bolt-bundles/pi-bolt-web-access",

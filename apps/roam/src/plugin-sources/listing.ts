@@ -13,7 +13,9 @@ import { parseSource, sourceLabel, symlinkName } from "./source.ts";
  * How a listed source stands now: ready, its folder gone (`missing`), its last staging or submission for these inputs
  * failed (`failed`, in memory: a later attempt for the same inputs waits for Retry, changed inputs or the next start),
  * its copy's Pi Roam peer range not met by this Pi Roam (`needs_pi_roam`, with the Pi Roam that runs), or a folder
- * source whose dependencies changed (`deps_changed`: the author installs them, then restarts).
+ * source whose dependencies changed (`deps_changed`: the author runs `npm install` in its folder, then Applies, which
+ * accepts that install once npm's lockfiles show it; `next: "restart"` where its install top lists `chord.external`
+ * packages, which only a restart of Pi loads anew).
  */
 export type ListedState =
 	| { readonly kind: "ready" }
@@ -30,7 +32,7 @@ export type ListedState =
 			};
 	  }
 	| { readonly kind: "needs_pi_roam"; readonly range: string; readonly runs: string }
-	| { readonly kind: "deps_changed" };
+	| { readonly kind: "deps_changed"; readonly next: "apply" | "restart" };
 
 /** What a failed attempt was tried with: a later one with other inputs tries again. */
 export type FailedInputs = Extract<ListedState, { kind: "failed" }>["inputs"];
@@ -82,7 +84,8 @@ export type ListingFacts = {
 	readonly version: string;
 	readonly failed: ReadonlyMap<PluginSourceKey, Extract<ListedState, { kind: "failed" }>>;
 	readonly needsPiRoam: ReadonlyMap<PluginSourceKey, string>;
-	readonly installMarks: readonly string[];
+	/** The plugins marked for install, and those of them whose install only a restart loads (`PluginMarks`). */
+	readonly installMarks: { readonly install: readonly string[]; readonly restart: readonly string[] };
 	readonly home: string;
 };
 
@@ -151,13 +154,13 @@ function stateOf(view: SourceView, facts: ListingFacts): ListedState {
 	const range = facts.needsPiRoam.get(view.source);
 	if (range !== undefined && view.mayRun !== undefined) return { kind: "needs_pi_roam", range, runs: facts.version };
 	if (view.kind === "dir" && view.case === "exact_recovery") return { kind: "missing" };
-	if (
-		view.kind === "dir" &&
-		facts.installMarks.some((name) => name === view.link || name.startsWith(`${view.link}/`))
-	) {
-		return { kind: "deps_changed" };
-	}
-	return { kind: "ready" };
+	const marked =
+		view.kind === "dir"
+			? facts.installMarks.install.filter((name) => name === view.link || name.startsWith(`${view.link}/`))
+			: [];
+	if (marked.length === 0) return { kind: "ready" };
+	const restart = marked.some((name) => facts.installMarks.restart.includes(name));
+	return { kind: "deps_changed", next: restart ? "restart" : "apply" };
 }
 
 /** Whether two attempts were tried with the same inputs. */

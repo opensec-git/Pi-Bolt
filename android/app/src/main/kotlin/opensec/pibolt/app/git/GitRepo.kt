@@ -29,13 +29,26 @@ interface GitSource {
 class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
     private suspend fun git(vararg args: String, stdin: String? = null, timeoutMs: Long = GitRunners.LOCAL_TIMEOUT_MS, okExits: Set<Int> = setOf(0), progress: ((GitProgress) -> Unit)? = null): GitResult {
         // Paths come from status and the file list: `[id].txt` must not match `i.txt` and `d.txt` as a glob.
-        val all = listOf("--literal-pathspecs", "-c", "core.quotePath=false", "-c", "color.ui=false", "-c", "core.pager=cat") + args
+        val project = GitSettings.forProject(settings())
+        val all = listOf("--literal-pathspecs", "-c", "core.quotePath=false", "-c", "color.ui=false", "-c", "core.pager=cat") +
+            GitSettings.FIXED + project.options + args.first() + project.flags(args.first()) + args.drop(1)
         val onLine: ((String) -> Unit)? = progress?.let { p -> { line: String -> GitProgress.parse(line)?.let(p) } }
         val r = runner.run(dir, all, timeoutMs, stdin, onLine)
         if (r.timedOut) throw GitException("Git took too long and was stopped", r.err)
         if (r.exit !in okExits) throw GitException(GitErrors.explain(r.err), r.err)
         return r
     }
+
+    /** Every setting git reads in [dir], for [GitSettings.forProject]. */
+    private suspend fun settings(): String {
+        val r = runner.run(dir, GitSettings.FIXED + GitSettings.LIST, GitRunners.LOCAL_TIMEOUT_MS, null, null)
+        if (r.timedOut) throw GitException("Git took too long and was stopped", r.err)
+        if (!r.ok) throw GitException(GitErrors.explain(r.err), r.err)
+        return r.out
+    }
+
+    /** True when [path] is a repository of its own (a submodule): only its commit counts here, not its files. */
+    private fun isNested(path: String): Boolean = File(File(dir, path), ".git").exists()
 
     /** True when [dir] is inside a git working tree. */
     override suspend fun isRepo(): Boolean = runCatching { git("rev-parse", "--is-inside-work-tree").out.trim() == "true" }.getOrDefault(false)
@@ -44,12 +57,12 @@ class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
         git("init", "-b", "main")
     }
 
-    override suspend fun status(): GitStatus = PorcelainV2.parse(git("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all").out)
+    override suspend fun status(): GitStatus = PorcelainV2.parse(git("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty").out)
 
     /** Line counts of the staged and the unstaged changes, per path (`git diff --numstat`, twice). */
     override suspend fun diffStats(): DiffStats = DiffStats(
-        staged = NumStat.parse(git("diff", "--cached", "--numstat", "-z", "--no-ext-diff").out),
-        unstaged = NumStat.parse(git("diff", "--numstat", "-z", "--no-ext-diff").out),
+        staged = NumStat.parse(git("diff", "--cached", "--numstat", "-z", *PLAIN_DIFF).out),
+        unstaged = NumStat.parse(git("diff", "--numstat", "-z", *PLAIN_DIFF).out),
     )
 
     /**
@@ -58,17 +71,19 @@ class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
      */
     override suspend fun diff(entry: StatusEntry, staged: Boolean): FileDiff? {
         val out = if (entry.untracked) {
-            git("diff", "--no-index", "--no-ext-diff", "--", "/dev/null", entry.path, okExits = setOf(0, 1)).out
+            git("diff", "--no-index", *PLAIN_DIFF, "--", "/dev/null", entry.path, okExits = setOf(0, 1)).out
         } else {
             val paths = listOfNotNull(entry.origPath?.takeIf { staged }, entry.path).toTypedArray()
-            if (staged) git("diff", "--cached", "--no-ext-diff", "-M", "--", *paths).out else git("diff", "--no-ext-diff", "--", *paths).out
+            if (staged) git("diff", "--cached", *PLAIN_DIFF, "-M", "--", *paths).out else git("diff", *PLAIN_DIFF, "--", *paths).out
         }
         return UnifiedDiffParser.parse(out).firstOrNull { it.path == entry.path } ?: UnifiedDiffParser.parse(out).firstOrNull()
     }
 
     suspend fun stage(paths: List<String>) {
         if (paths.isEmpty()) return
-        git("add", "-A", "--", *paths.toTypedArray())
+        val (nested, files) = paths.partition(::isNested)
+        if (files.isNotEmpty()) git("add", "-A", "--", *files.toTypedArray())
+        if (nested.isNotEmpty()) git("update-index", "--add", "--", *nested.map { it.trimEnd('/') }.toTypedArray())
     }
 
     suspend fun unstage(paths: List<String>, initial: Boolean) {
@@ -94,11 +109,12 @@ class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
 
     /**
      * Throws away [entry]'s changes: unstaged ones go back to the staged version; with [staged], the file goes back to
-     * HEAD (a file added since is removed). An untracked file is deleted.
+     * HEAD (a file added since is removed, a repository added since stays as untracked). An untracked file is deleted.
      */
     suspend fun discard(entry: StatusEntry, staged: Boolean) {
         when {
             entry.untracked -> git("clean", "-f", "-q", "--", entry.path)
+            staged && entry.index == Change.Added && isNested(entry.path) -> git("rm", "--cached", "-f", "-q", "--", entry.path)
             staged && entry.index == Change.Added -> git("rm", "-f", "-q", "--", entry.path)
             staged -> {
                 val paths = listOfNotNull(entry.origPath, entry.path).toTypedArray()
@@ -148,7 +164,7 @@ class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
     override suspend fun show(hash: String): Pair<Commit?, List<FileDiff>> {
         if (!GitLogFormat.isHash(hash)) throw GitException("Not a commit hash", hash)
         val head = GitLogFormat.parseLog(git("show", "-s", GitLogFormat.LOG, "--end-of-options", hash).out).firstOrNull()
-        val patch = git("show", "--format=", "--patch", "-M", "--no-ext-diff", "--diff-merges=first-parent", "--end-of-options", hash).out
+        val patch = git("show", "--format=", "--patch", "-M", *PLAIN_DIFF, "--diff-merges=first-parent", "--end-of-options", hash).out
         return head to UnifiedDiffParser.parse(patch)
     }
 
@@ -178,6 +194,9 @@ class GitRepo(private val runner: GitRunner, val dir: File) : GitSource {
     }
 
     companion object {
+        /** Diffs as git itself makes them, line by line from the files; of a submodule, its commit. */
+        private val PLAIN_DIFF = arrayOf("--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty")
+
         /** Clones [url] into the empty folder [into]. */
         suspend fun clone(runner: GitRunner, url: String, into: File, progress: (GitProgress) -> Unit) {
             val r = runner.run(into, listOf("clone", "--progress", "--", url.trim(), "."), GitRunners.NETWORK_TIMEOUT_MS, null) { line -> GitProgress.parse(line)?.let(progress) }

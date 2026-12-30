@@ -5,6 +5,6 @@
 	"type": "module",
 	"dependencies": {
 		"opensec-pi-subagents": "0.21.1",
-		"opensec-pi-todo": "2.13.2"
+		"opensec-pi-todo": "2.13.3"
 	}
 }

@@ -17,6 +17,7 @@ import {
 	type ToolResultMessage,
 	type Usage,
 } from "@earendil-works/pi-ai/compat";
+import { compareProviders } from "@earendil-works/pi-ai/providers/preferred";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -120,7 +121,6 @@ import {
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
-import { compareProviders } from "../../core/preferred-providers.ts";
 import { type PromptTemplateFile, splitSlashCommand } from "../../core/prompt-templates.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import { RADIUS_PROVIDER_ID } from "../../core/radius.ts";
@@ -157,6 +157,7 @@ import { BranchSelection } from "../../core/virtual-models.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
 import { PIBOLT, PIBOLT_RELEASES_URL, piBoltUpdateCommand } from "../../pi-bolt.ts";
 import { planAutoUpdate, startAutoUpdate } from "../../pi-bolt-auto-update.ts";
+import { isPolicyRefusal, policyRefusalSummary } from "../../pi-bolt-refusal.ts";
 import type { RemoteControlController } from "../../remote-control/controller.ts";
 import { loadRemoteControl } from "../../remote-control/remote-control.lazy.ts";
 import {
@@ -2836,8 +2837,21 @@ export class InteractiveMode {
 	private maybeSuggestBugReport(message: AssistantMessage): void {
 		if (message.stopReason !== "error" || isRetryableAssistantError(message)) return;
 		if (/\b(?:abort(?:ed)?|cancel(?:l?ed)?)\b/i.test(message.errorMessage ?? "")) return;
+		if (PIBOLT && isPolicyRefusal(message)) {
+			this.showPolicyRefusalSummary(message);
+			return;
+		}
 		if (this.maybeShowInstallChangeWarning()) return;
 		this.suggestBugReport();
+	}
+
+	/** Pi-Bolt: where the session stands after a provider's policy refusal, `refusal` or the branch's last message. */
+	private showPolicyRefusalSummary(refusal?: AssistantMessage): void {
+		const summary = policyRefusalSummary(this.sessionManager.getBranch(), refusal);
+		if (!summary) return;
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("muted", summary), this.outputPad, 0));
+		this.ui.requestRender();
 	}
 
 	/**
@@ -5420,6 +5434,7 @@ export class InteractiveMode {
 			updateFooter: true,
 			populateHistory: true,
 		});
+		if (PIBOLT) this.showPolicyRefusalSummary();
 		this.renderProjectTrustWarningIfNeeded();
 
 		// Show compaction info if session was compacted
@@ -5478,6 +5493,7 @@ export class InteractiveMode {
 	private rebuildChatFromMessages(): void {
 		clearTranscriptForRebuild(this.renderer, this.chatContainer);
 		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		if (PIBOLT) this.showPolicyRefusalSummary();
 		if (this.bashComponent) this.addRunningBashRow(this.bashComponent);
 	}
 
@@ -7855,13 +7871,14 @@ export class InteractiveMode {
 
 		this.showSelector((done) => {
 			const selector = new ExtensionSelectorComponent(
-				`Configure ${providerName} MCP in ${mcpPath}?`,
+				`Configure the ${providerName} MCP for the best experience within Pi and to add web search?`,
 				["Yes", "No"],
-				(option) => {
+				async (option) => {
 					done();
 					if (option !== "Yes") return;
+					let replaced: boolean;
 					try {
-						addMcpServerConfig(mcpPath, name, config);
+						replaced = addMcpServerConfig(mcpPath, name, config);
 					} catch (error: unknown) {
 						this.showError(
 							`Could not update ${mcpPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -7869,7 +7886,11 @@ export class InteractiveMode {
 						return;
 					}
 					// The MCP extension reads mcp.json when the session starts.
-					void this.handleReloadCommand();
+					await this.handleReloadCommand();
+					// After the reload, which rebuilds the chat and would drop an earlier status.
+					this.showStatus(
+						`${replaced ? "Updated" : "Added"} MCP server "${name}" in ${mcpPath} using the ${providerName} login.`,
+					);
 				},
 				() => {
 					done();

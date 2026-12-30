@@ -18,12 +18,40 @@ profile or the counts that show it ([process.md](process.md), "Who decides").
 
 The benches on main, each with a header saying what it measures and how: `skeleton` (launch, worker start, apply,
 idle memory), `runner` (20 workers, rollouts), `apply`, `harness` (the worker's memory test), `codemode`, `things`
-(the access index, heap per held thing), `lists`, `archive`, `move`, `sessions`, `session-lists`, `environments`,
+(the access index, heap per held thing), `lists`, `selections` (what 50 people's Selections of sessions and of things
+cost the World), `archive`, `move`, `sessions`, `session-lists`, `environments`,
 `providers`, `route`, `backup`, `deletion` (what counting the calls running on a thing costs per awaited call, in
 time and heap, against the call unwrapped: about 95 ns, within its 150 ns budget, and about 360 bytes, the reaction
 ending the count and the id's map entry, repeating one thing or going round many; deletes beside calls; with `things`'
 heap per held thing, about 380 bytes per held object for the method wrappers of a 6-method kind), `terminals` (what
 the page reads out of libghostty-vt per frame before it draws a terminal) and `transcript` (in a browser).
+
+**People's Selections** (`bench/selections.ts`, from source, 24-core Linux server, pinned to four cores, 2026-12-25; 50
+people of one group, each holding a Selection of everything below one place; 200 places, 5,000 sessions, 5,000 things;
+medians of 20, over three runs). Before is the code that gave things to owners alone and built a view again whole for a
+role at any place holding others:
+
+| | Sessions, before | Sessions | Things |
+| --- | --- | --- | --- |
+| one person's opened | 3.6 ms | 3.1 to 3.4 ms | 4.1 to 5.1 ms (an owner's: 3.7 to 4.0 before, 3.7 to 4.0) |
+| the group's role changed above them all: every list built again | 151 ms | 133 to 137 ms | 176 to 182 ms |
+| the group's role changed at a place with a tenth of them: those rows in every list | 151 ms | 28 to 30 ms | 41 ms |
+| one person's role changed there: those rows in theirs | 2.9 ms | 0.6 ms | 0.8 to 0.9 ms |
+| a role on one of them: its row in one list | 0.08 ms | 0.07 ms | 0.03 ms |
+| one's activity: its row in every list | 0.21 ms | 0.17 to 0.22 ms | 0.22 to 0.31 ms |
+| things by place, one person's role at a folder | | | 0.3 to 0.4 ms |
+| things by place, a session holding one of them archived: every list goes over its rows | | | 5.6 to 6.1 ms |
+| the same, a session holding none | | | 0.04 ms |
+| things by place, a session holding one of them Private, or shared again: the same | | | 10 to 11 ms |
+| the same, a session holding none | | | 1.8 ms |
+
+What grows is a group's role: its people times the rows under the place, in one commit, for sessions as for things. In
+a list ordered or grouped by place so does **archiving, removing or making Private a session that holds a thing the
+list shows**: every such list open goes over all its rows once, since the name the thing stood by is gone or may be
+hidden now. With 1,000 people's lists of 22,000 things each (20,000 sessions, 200 places; one run) that is 590 ms for
+an archive and 1,060 ms for Private, in the commit; a session holding none of its rows costs 38 ms, and lists of
+sessions by place 26 and 71 ms (25 and 65 before). A list not ordered by place never pays it. No shipped Selection
+orders by place.
 
 On a running Pi the server's and the workers' hosts are made with no telemetry adapter (`startServer` in
 `src/server.ts`, `open` in `src/worker.ts`), so Chord's NOOP adapter records nothing there. Counters are read only where
@@ -177,9 +205,9 @@ fixture: pin it at two sizes when the rule is "constant".
 				assert.ok(renders[streamed]! <= drawn + 2, `${renders[streamed]} renders in ${drawn} frames`);
 ```
 
-  On page stand-ins the same hook counts in milliseconds: `rendered(name)` answers each render of a component since the
-  last read, by key (`plugins/transcript/test/session-view.stand-ins.test.tsx`: a change the view doesn't show renders it
-  not); a count that needs the production build or frames stays in the browser.
+  In a component test the same hook counts: `page.rendered(name)` answers each render of a component since the last read,
+  by key (`plugins/transcript/test/session-view.component.test.tsx`: a change the view doesn't show renders it not); a
+  count that needs the production build stays in a page test.
 
 ## Rules
 

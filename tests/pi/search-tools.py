@@ -1,6 +1,6 @@
 """Pi-Bolt's grep and find tools in a built Pi: on by default and searching in-process (no ripgrep or fd on PATH, nothing
-downloaded: PI_OFFLINE), following .gitignore, in path order; not on by default with FFF's extension loaded; and still there when
---tools names them.
+downloaded: PI_OFFLINE), following .gitignore, in path order; not on by default with FFF's extension loaded; still there when
+--tools names them; and on, with nothing said, where settings still list opensec-pi-fff, which Pi-Bolt no longer uses.
   python3 tests/pi/search-tools.py PI
 """
 import json
@@ -74,7 +74,7 @@ try:
     (repo / ".git").mkdir()
     (repo / ".gitignore").write_bytes(b"build/\n")
     # (Not FFF itself: a stand-in at the path FFF's package is loaded from.)
-    fff = tmp / "npm" / "node_modules" / "opensec-pi-fff"
+    fff = tmp / "npm" / "node_modules" / "@ff-labs" / "pi-fff"
     fff.mkdir(parents=True)
     (fff / "index.ts").write_text("export default function () {}\n")
 
@@ -106,6 +106,17 @@ try:
           f"tools {tools}, {r.stderr[-300:]}")
     r, tools, results = session({"extensions": [str(fff / "index.ts")]}, "--tools", "read,grep")
     check("--tools grep still turns grep on", "grep" in tools and len(results) == 1, f"tools {tools}")
+
+    # (Installed, and failing as it did on a build without the JIT.)
+    retired = agent / "npm" / "node_modules" / "opensec-pi-fff"
+    retired.mkdir(parents=True)
+    (retired / "package.json").write_text(json.dumps({"name": "opensec-pi-fff", "version": "0.11.3",
+                                                      "pi": {"extensions": ["./index.js"]}}))
+    (retired / "index.js").write_text('throw new Error("bun:ffi requires the JIT");\n')
+    r, tools, results = session({"packages": ["npm:opensec-pi-fff@0.11.3"]})
+    check("opensec-pi-fff in settings is passed over quietly, and grep and find are on",
+          r.returncode == 0 and "grep" in tools and "find" in tools and len(results) == 2 and "fff" not in r.stderr + r.stdout,
+          f"exit {r.returncode}, tools {tools}, {r.stderr[-300:]}")
 finally:
     server.shutdown()
     shutil.rmtree(tmp, ignore_errors=True)

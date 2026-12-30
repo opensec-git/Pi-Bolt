@@ -18,12 +18,9 @@ import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
 import { OneThing, ServerCommands } from "@earendil-works/pi-roam/v1/server";
 import { RadiusAccess, type RadiusAccessValue } from "@earendil-works/pi-roam/v1/server/radius";
 import { within } from "@earendil-works/pi-roam/v1/testing";
+import { ORGANIZATION, ORGANIZATION_NAME, PRINCIPAL, USER } from "./radius-names.ts";
 
-/** The principal, the organization and the person a stand-in sign-in is (unless a case changes them). */
-export const PRINCIPAL = "principal-1";
-export const ORGANIZATION = "org-1";
-export const ORGANIZATION_NAME = "Acme";
-export const USER = "ann@example.com";
+export { ORGANIZATION, ORGANIZATION_NAME, PRINCIPAL, USER };
 
 /** The stand-in's sign-in side: its state (change it freely) and what it saw. */
 export type StandInOAuth = {
@@ -39,6 +36,10 @@ export type StandInOAuth = {
 	user: string;
 	/** Answers a device-code start 400 with this `error_description` (a sentinel a case looks for), when set. */
 	failDevice: string | undefined;
+	/** How long a new device code lasts, in seconds. */
+	deviceExpiresIn: number;
+	/** Holds the next device-code start's answer until it settles (one answer; cleared as it is taken). */
+	holdDevice: Promise<void> | undefined;
 	/** Holds the next `/v1/context` answer until it settles (one answer; cleared as it is taken). */
 	holdContext: Promise<void> | undefined;
 	/** Holds the next refresh's answer until it settles (one answer; cleared as it is taken). */
@@ -61,6 +62,8 @@ export type StandInOAuth = {
 	readonly valid: Set<string>;
 	/** Approves the latest device code. */
 	approve(): void;
+	/** Denies the latest device code. */
+	deny(): void;
 	/** A credential granted now for the current principal, as pi-ai's Radius sign-in keeps one. */
 	credential(): { type: "oauth"; access: string; refresh: string; expires: number; gateway: string };
 	/** Answers a request of the sign-in side; `false`: not one of its paths. */
@@ -72,7 +75,7 @@ export const USER_CODE = "WDJB-MJHT";
 
 /** A stand-in sign-in side whose every access token is `bearer` (`access-<n>` without). */
 export function oauthStandIn(gateway: () => string, bearer?: string): StandInOAuth {
-	const devices = new Map<string, "pending" | "approved" | "used">();
+	const devices = new Map<string, "pending" | "approved" | "denied" | "used">();
 	const refreshTokens = new Set<string>();
 	// Each authorization code's redirect address, until it is exchanged.
 	const authorizations = new Map<string, string>();
@@ -100,6 +103,8 @@ export function oauthStandIn(gateway: () => string, bearer?: string): StandInOAu
 		organization: ORGANIZATION,
 		user: USER,
 		failDevice: undefined,
+		deviceExpiresIn: 600,
+		holdDevice: undefined,
 		holdContext: undefined,
 		holdRefresh: undefined,
 		contexts: () => contexts,
@@ -112,6 +117,9 @@ export function oauthStandIn(gateway: () => string, bearer?: string): StandInOAu
 		groups: new Map(),
 		approve: () => {
 			if (latest !== undefined) devices.set(latest, "approved");
+		},
+		deny: () => {
+			if (latest !== undefined) devices.set(latest, "denied");
 		},
 		credential: () => {
 			const granted = grant();
@@ -148,13 +156,17 @@ export function oauthStandIn(gateway: () => string, bearer?: string): StandInOAu
 				const device = `device-${devices.size + 1}`;
 				latest = device;
 				devices.set(device, state.approveAtOnce ? "approved" : "pending");
-				send(response, 200, {
+				const held = state.holdDevice ?? Promise.resolve();
+				state.holdDevice = undefined;
+				const answer = {
 					device_code: device,
 					user_code: USER_CODE,
 					verification_uri: `${gateway()}/device`,
-					expires_in: 600,
+					verification_uri_complete: `${gateway()}/device?code=${USER_CODE}`,
+					expires_in: state.deviceExpiresIn,
 					interval: 1,
-				});
+				};
+				void held.then(() => send(response, 200, answer));
 				return true;
 			}
 			if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
@@ -170,6 +182,7 @@ export function oauthStandIn(gateway: () => string, bearer?: string): StandInOAu
 						devices.set(device, "used");
 						send(response, 200, grant());
 					} else if (now === "pending") send(response, 400, { error: "authorization_pending" });
+					else if (now === "denied") send(response, 400, { error: "access_denied" });
 					else send(response, 400, { error: "invalid_grant" });
 					return true;
 				}
@@ -262,7 +275,11 @@ export async function startOAuthRadius(): Promise<StandInRadius> {
 			body += chunk.toString("utf8");
 		});
 		request.on("end", () => {
-			if (!oauth.handle(request, body, response)) send(response, 404, { error: "not_found" });
+			if (oauth.handle(request, body, response)) return;
+			// Its MCP server asks whoever isn't signed in to sign in; no other service is here.
+			const asks = request.url === "/mcp" && request.headers.authorization === undefined;
+			if (asks) send(response, 401, { error: "unauthorized" });
+			else send(response, 404, { error: "not_found" });
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

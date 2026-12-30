@@ -705,7 +705,7 @@ describe("the packages pi-bolt compile gives it (--packages)", () => {
 		// The settings name npm:pi-web-access; piBolt.packages removed it and added these, which pi-bolt compile resolved.
 		const agentDir = agent({ packages: ["npm:pi-web-access"] });
 		installPackage(agentDir, "pi-web-access", { pi: { extensions: ["./index.js"] } }, ["index.js"]);
-		const fff = installPackage(agentDir, "opensec-pi-fff", { dependencies: { direct: "1" } }, ["src/index.ts"]);
+		const todo = installPackage(agentDir, "opensec-pi-todo", { dependencies: { direct: "1" } }, ["src/index.ts"]);
 		installPackage(agentDir, "direct", {}, ["index.js"]);
 		const bundle = join(agentDir, "pi-bolt-bundles", "pi-bolt-web-access");
 		write(join(bundle, "package.json"), JSON.stringify({ name: "pi-bolt-web-access", dependencies: { own: "1" } }));
@@ -717,7 +717,7 @@ describe("the packages pi-bolt compile gives it (--packages)", () => {
 		const plan = planPlugins({
 			agentDir,
 			packages: [
-				{ source: "npm:opensec-pi-fff@0.11.0", root: fff, entries: [join(fff, "src", "index.ts")] },
+				{ source: "npm:opensec-pi-todo@0.11.0", root: todo, entries: [join(todo, "src", "index.ts")] },
 				{ source: "pi-bolt-bundles/pi-bolt-web-access", root: bundle, entries: [join(bundle, "extensions", "a.ts")] },
 				{ source: "pi-bolt-bundles/no-manifest", root: bare, entries: [join(bare, "index.ts")] },
 			],
@@ -725,7 +725,7 @@ describe("the packages pi-bolt compile gives it (--packages)", () => {
 		assert.deepEqual(
 			plan.plugins.map((plugin) => [plugin.name, plugin.origin, plugin.importPath]),
 			[
-				["opensec-pi-fff", "package", "./package-opensec-pi-fff/src/index.ts"],
+				["opensec-pi-todo", "package", "./package-opensec-pi-todo/src/index.ts"],
 				["pi-bolt-web-access", "package", "./package-pi-bolt-web-access/extensions/a.ts"],
 				["no-manifest", "package", "./package-no-manifest/index.ts"],
 			],
