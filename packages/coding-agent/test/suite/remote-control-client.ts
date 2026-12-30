@@ -103,9 +103,10 @@ export function connectTestClient(
 						});
 					},
 					request: (command) => {
+						// (Long: a busy machine takes several seconds for a commit with thousands of paths.)
 						const id = `t${nextId++}`;
 						client.send({ ...command, id });
-						return client.waitFor((message) => message.type === "response" && message.id === id);
+						return client.waitFor((message) => message.type === "response" && message.id === id, 25_000);
 					},
 					closed,
 					close: () => socket.close(),
