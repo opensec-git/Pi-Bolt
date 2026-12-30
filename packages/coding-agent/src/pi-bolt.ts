@@ -169,7 +169,7 @@ export function piBoltVersionOfTag(tag: unknown): string | undefined {
 	return match ? match[1] : undefined;
 }
 
-export type PiBoltPackageManagerId = "homebrew" | "scoop" | "mise";
+export type PiBoltPackageManagerId = "homebrew" | "scoop" | "mise" | "nix";
 export type PiBoltInstallMethod = "npm" | PiBoltPackageManagerId | "installer";
 
 /** The real path of `path` (through links, and on Windows junctions such as Scoop's `current`), or `path` if it is not there. */
@@ -225,8 +225,8 @@ export function piBoltMiseTool(path: string = realPathOf(process.execPath)): str
  * How this Pi-Bolt was installed: with the npm package (whose launcher keeps the executable under $PIBOLT_HOME/npm/<version>;
  * on Windows, whose install script puts it in the package's own bin folder, where npm's shims start it directly), with
  * Homebrew (the executable is in its Cellar, <prefix>/Cellar/pi-bolt/<version>/libexec, wherever a link to it is), with Scoop
- * (in <root>\apps\pi-bolt, started by Scoop's shim), with mise (in <data>/installs/<tool>), or with the installer (anything
- * else).
+ * (in <root>\apps\pi-bolt, started by Scoop's shim), with mise (in <data>/installs/<tool>), with Nix (in the Nix store), or
+ * with the installer (anything else).
  */
 export function piBoltInstallMethod(): PiBoltInstallMethod {
 	if (process.env.PIBOLT_NPM === "1") return "npm";
@@ -237,6 +237,7 @@ export function piBoltInstallMethod(): PiBoltInstallMethod {
 	if (/[\\/]Cellar[\\/]pi-bolt[\\/]/.test(realPath)) return "homebrew";
 	if (isScoopPath(realPath)) return "scoop";
 	if (piBoltMiseTool(realPath)) return "mise";
+	if (/^\/nix\/store\//.test(realPath)) return "nix";
 	return "installer";
 }
 
@@ -249,6 +250,8 @@ export interface PiBoltPackageManager {
 	/** What it installed Pi-Bolt from: "the opensec-git/tap/pi-bolt formula". */
 	source: string;
 	update: string;
+	/** What to do instead where `update` does not apply. */
+	updateOtherwise?: string;
 	uninstall: string;
 	/** The command that switches to another version; undefined for Homebrew, whose formula has the latest release only. */
 	switchVersion?: string;
@@ -289,6 +292,18 @@ export function piBoltPackageManager(
 				switchVersion: `mise use -g ${tool}@<version>`,
 			};
 		}
+		case "nix":
+			// (`nix profile` names the package after the flake's repository.)
+			return {
+				name: "Nix",
+				command: "nix",
+				source: "the github:opensec-git/Pi-Bolt flake",
+				update: "nix profile upgrade Pi-Bolt",
+				updateOtherwise:
+					"If a NixOS, Home Manager or other configuration installs it, update its flake input and rebuild.",
+				uninstall: "nix profile remove Pi-Bolt",
+				switchVersion: "nix profile rollback",
+			};
 		default:
 			return undefined;
 	}
@@ -443,6 +458,8 @@ export function piBoltJitSwitchCommand(
 		const installer = `$env:PIBOLT_VARIANT = "${variant}"; irm https://pi-bolt.opensec.in/install.ps1 | iex`;
 		return manager ? `${manager.uninstall}; ${installer}` : installer;
 	}
+	// (The flake has the JIT build too.)
+	if (method === "nix") return `${manager?.uninstall} && nix profile install github:opensec-git/Pi-Bolt#jit`;
 	const installer = `curl -fsSL https://pi-bolt.opensec.in/install.sh | PIBOLT_VARIANT=${variant} sh`;
 	return manager ? `${manager.uninstall} && ${installer}` : installer;
 }

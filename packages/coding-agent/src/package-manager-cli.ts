@@ -865,7 +865,7 @@ async function getSelfUpdatePlan(force: boolean): Promise<SelfUpdatePlan> {
 
 /**
  * Updates a Pi-Bolt installation to the latest release: the installer, run again, replaces the executable in place (same
- * variant, same folder). One installed with the npm package, Homebrew, Scoop or mise is updated with the package manager
+ * variant, same folder). One installed with the npm package, Homebrew, Scoop, mise or Nix is updated with the package manager
  * instead.
  */
 async function runPiBoltSelfUpdate(version: string, options: { reinstall?: boolean } = {}): Promise<boolean> {
@@ -877,11 +877,12 @@ async function runPiBoltSelfUpdate(version: string, options: { reinstall?: boole
 		console.log(`  ${PIBOLT_NPM_UPDATE_COMMAND}      (or: bun add -g --trust pi-bolt@latest)`);
 		return false;
 	}
-	// (Homebrew, Scoop and mise own the folder: the installer would replace files they keep track of.)
+	// (Homebrew, Scoop, mise and Nix own the folder: the installer would replace files they keep track of.)
 	const manager = piBoltPackageManager(method);
 	if (manager) {
 		console.log(`This Pi-Bolt was installed with ${manager.name}. Update it with ${manager.name}:`);
 		console.log(`  ${manager.update}`);
+		if (manager.updateOtherwise) console.log(manager.updateOtherwise);
 		return false;
 	}
 	// On Windows, without PowerShell (#82): a program that starts PowerShell to download a script and run it is what malware does,
