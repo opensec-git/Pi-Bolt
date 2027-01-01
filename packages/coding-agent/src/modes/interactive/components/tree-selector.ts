@@ -24,30 +24,51 @@ import { formatKeyText, keyHint } from "./keybinding-hints.ts";
 /** Gutter info: position (displayIndent where connector was) and whether to show │ */
 interface GutterInfo {
 	previous?: GutterInfo;
+	preview?: GutterInfo[];
 	position: number; // displayIndent level where the connector was shown
 	show: boolean; // true = show │, false = show spaces
 }
 
 /** Flattened tree node for navigation */
-interface FlatNode {
+class FlatNode {
 	node: SessionTreeNode;
 	parent?: FlatNode;
 	onActivePath: boolean;
 	/** Position and relationships in the current filtered view. Hidden rows have index -1. */
-	visibleIndex: number;
+	visibleIndex = -1;
 	visibleParent?: FlatNode;
 	firstVisibleChild?: FlatNode;
 	lastVisibleChild?: FlatNode;
 	/** Indentation level (each level = 3 chars) */
-	indent: number;
+	indent = 0;
 	/** Whether to show connector (├─ or └─) - true if parent has multiple children */
-	showConnector: boolean;
+	showConnector = false;
 	/** If showConnector, true = last sibling (└─), false = not last (├─) */
-	isLast: boolean;
+	isLast = false;
 	/** Gutters inherited by this node's visible children */
 	childGutter?: GutterInfo;
 	/** True if this node is a root under a virtual branching root (multiple roots) */
-	isVirtualRootChild: boolean;
+	isVirtualRootChild = false;
+
+	constructor(node: SessionTreeNode, parent: FlatNode | undefined, onActivePath: boolean) {
+		this.node = node;
+		this.parent = parent;
+		this.onActivePath = onActivePath;
+	}
+
+	// @zigai/pi-tree reads the upstream array once per prefix character. Only materialize
+	// it on request, shared by rows with the same ancestry until the next filter change.
+	get gutters(): GutterInfo[] {
+		const last = this.visibleParent?.childGutter;
+		if (!last) return [];
+		if (last.preview) return last.preview;
+		const result: GutterInfo[] = [];
+		for (let gutter: GutterInfo | undefined = last; gutter; gutter = gutter.previous) {
+			result.push({ position: gutter.position, show: gutter.show });
+		}
+		last.preview = result.reverse();
+		return last.preview;
+	}
 }
 
 interface HorizontalViewportRow {
@@ -128,6 +149,26 @@ class TreeList implements Component {
 	private showLabelTimestamps = false;
 	private lastSelected?: FlatNode;
 	private foldedNodes: Set<string> = new Set();
+	private previewRows?: Map<string, FlatNode>;
+	private previewPath?: Set<string>;
+
+	// Tree preview extensions use upstream entry IDs. The built-in renderer uses rows directly.
+	get activePathIds(): Set<string> {
+		if (!this.previewPath) {
+			this.previewPath = new Set();
+			for (const row of this.flatNodes) if (row.onActivePath) this.previewPath.add(row.node.entry.id);
+		}
+		return this.previewPath;
+	}
+
+	isFoldable(entryId: string): boolean {
+		if (!this.previewRows) {
+			this.previewRows = new Map();
+			for (const row of this.flatNodes) this.previewRows.set(row.node.entry.id, row);
+		}
+		const row = this.previewRows.get(entryId);
+		return row !== undefined && this.isRowFoldable(row);
+	}
 
 	public onSelect?: (entryId: string) => void;
 	public onCancel?: () => void;
@@ -215,17 +256,7 @@ class TreeList implements Component {
 				}
 			}
 
-			const row: FlatNode = {
-				node,
-				parent,
-				onActivePath: containsActive.get(node) === true,
-				visibleIndex: -1,
-				indent: 0,
-				showConnector: false,
-				isLast: false,
-				isVirtualRootChild: false,
-				childGutter: undefined,
-			};
+			const row = new FlatNode(node, parent, containsActive.get(node) === true);
 			result.push(row);
 			const children = node.children;
 			const ordered =
@@ -532,7 +563,7 @@ class TreeList implements Component {
 			const showsFoldInConnector = flatNode.showConnector && !flatNode.isVirtualRootChild;
 			const columns = new Array<string>(displayIndent - hiddenLevels).fill("   ");
 			if (showsFoldInConnector && displayIndent > 0) {
-				const marker = isFolded ? "⊞" : this.isFoldable(flatNode) ? "⊟" : "─";
+				const marker = isFolded ? "⊞" : this.isRowFoldable(flatNode) ? "⊟" : "─";
 				columns[columns.length - 1] = `${flatNode.isLast ? "└" : "├"}${marker} `;
 			}
 			// Ancestors take precedence when two gutters occupy the same column.
@@ -817,7 +848,7 @@ class TreeList implements Component {
 			this.selectedIndex = this.selectedIndex === this.filteredNodes.length - 1 ? 0 : this.selectedIndex + 1;
 		} else if (kb.matches(keyData, "app.tree.foldOrUp")) {
 			const row = this.filteredNodes[this.selectedIndex];
-			if (row && this.isFoldable(row) && !this.foldedNodes.has(row.node.entry.id)) {
+			if (row && this.isRowFoldable(row) && !this.foldedNodes.has(row.node.entry.id)) {
 				this.foldedNodes.add(row.node.entry.id);
 				this.applyFilter();
 			} else {
@@ -929,7 +960,7 @@ class TreeList implements Component {
 	 * and is either a root (no visible parent) or a segment start (visible parent
 	 * has multiple visible children).
 	 */
-	private isFoldable(row: FlatNode): boolean {
+	private isRowFoldable(row: FlatNode): boolean {
 		const parent = row.visibleParent;
 		return row.firstVisibleChild !== undefined && (!parent || parent.firstVisibleChild !== parent.lastVisibleChild);
 	}

@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type * as OsModule from "node:os";
 import type { NativeClipboard } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { copyToClipboard, readClipboardText } from "../src/utils/clipboard.ts";
+import { copySelectionToClipboard, copyToClipboard, readClipboardText } from "../src/utils/clipboard.ts";
 
 const mocks = vi.hoisted(() => ({
 	clipboard: {
@@ -130,6 +130,39 @@ describe("readClipboardText", () => {
 	});
 });
 
+// #493: X11 terminals use PRIMARY for middle-click and CLIPBOARD for regular paste.
+describe("copySelectionToClipboard", () => {
+	test.each([
+		["xclip", ["-selection", "clipboard"], ["-selection", "primary"]],
+		["xsel", ["--clipboard", "--input"], ["--primary", "--input"]],
+	] as const)("writes both X11 selections with %s", async (writer, clipboard, primary) => {
+		mocks.platform.mockReturnValue("linux");
+		vi.stubEnv("DISPLAY", ":0");
+		mocks.command.mockImplementation(async (name) => (name === writer ? Buffer.alloc(0) : undefined));
+		await copySelectionToClipboard("selected café");
+		const options = { input: "selected café", timeoutMs: 5000 };
+		expect(mocks.command.mock.calls.filter(([name]) => name === writer)).toEqual([
+			[writer, clipboard, options],
+			[writer, primary, options],
+		]);
+	});
+
+	test("reports a partial copy when the primary writer fails", async () => {
+		mocks.platform.mockReturnValue("linux");
+		vi.stubEnv("DISPLAY", ":0");
+		mocks.command.mockResolvedValueOnce(Buffer.alloc(0)).mockResolvedValueOnce(undefined);
+		await expect(copySelectionToClipboard("selected")).rejects.toThrow("Copied to clipboard, but X11");
+	});
+
+	test.each(["WAYLAND_DISPLAY", "SSH_CONNECTION", "TERMUX_VERSION"])("leaves PRIMARY alone with %s", async (key) => {
+		mocks.platform.mockReturnValue("linux");
+		vi.stubEnv("DISPLAY", ":0");
+		vi.stubEnv(key, "1");
+		await copySelectionToClipboard("selected");
+		expect(mocks.command).toHaveBeenCalledOnce();
+	});
+});
+
 describe("copyToClipboard", () => {
 	test("local native success skips OSC 52 and commands", async () => {
 		await copyToClipboard("hello");
@@ -142,7 +175,7 @@ describe("copyToClipboard", () => {
 		vi.stubEnv("DISPLAY", ":0");
 		await copyToClipboard("hello");
 		expect(mocks.getNativeClipboard).not.toHaveBeenCalled();
-		expect(mocks.command).toHaveBeenCalledWith("xclip", ["-selection", "clipboard"], {
+		expect(mocks.command).toHaveBeenCalledExactlyOnceWith("xclip", ["-selection", "clipboard"], {
 			input: "hello",
 			timeoutMs: 5000,
 		});

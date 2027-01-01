@@ -31,6 +31,7 @@ import {
 import { getEditorTheme, initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 const clipboardMocks = vi.hoisted(() => ({
+	copySelectionToClipboard: vi.fn<(text: string) => Promise<void>>(),
 	copyToClipboard: vi.fn<(text: string) => Promise<void>>(),
 	readClipboardFilePaths: vi.fn<() => Promise<string[] | null>>(),
 	readClipboardText: vi.fn<() => Promise<string | null>>(),
@@ -281,6 +282,8 @@ const copyCommandPrototype = InteractiveMode.prototype as unknown as CopyCommand
 
 describe("InteractiveMode copy confirmation", () => {
 	beforeEach(() => {
+		clipboardMocks.copySelectionToClipboard.mockReset();
+		clipboardMocks.copySelectionToClipboard.mockResolvedValue(undefined);
 		clipboardMocks.copyToClipboard.mockReset();
 		clipboardMocks.copyToClipboard.mockResolvedValue(undefined);
 	});
@@ -317,8 +320,8 @@ describe("InteractiveMode copy confirmation", () => {
 			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
 			await terminal.waitForRender();
 
-			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledOnce();
-			expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("alpha\nbeta");
+			expect(clipboardMocks.copySelectionToClipboard).toHaveBeenCalledExactlyOnceWith("alpha\nbeta");
+			expect(clipboardMocks.copyToClipboard).not.toHaveBeenCalled();
 			expect(getLastAssistantText).not.toHaveBeenCalled();
 			expect(showStatus).not.toHaveBeenCalled();
 			expect(showError).not.toHaveBeenCalled();
@@ -354,7 +357,8 @@ describe("InteractiveMode copy confirmation", () => {
 			terminal.sendInput("\x1b[<32;4;2M");
 			terminal.sendInput("\x1b[<0;4;2m");
 			await terminal.waitForRender();
-			clipboardMocks.copyToClipboard.mockClear();
+			// #493: auto-copy must use the selection writer, independently of the copy command.
+			expect(clipboardMocks.copySelectionToClipboard).toHaveBeenCalledExactlyOnceWith("alpha\nbeta");
 
 			await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: true, preferSelection: true });
 			await terminal.waitForRender();

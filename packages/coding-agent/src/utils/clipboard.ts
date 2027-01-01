@@ -82,7 +82,15 @@ export async function readClipboardFilePaths(): Promise<string[] | null> {
 	return paths?.length ? paths : null;
 }
 
-export async function copyToClipboard(text: string): Promise<void> {
+export function copyToClipboard(text: string): Promise<void> {
+	return writeClipboard(text, "copy");
+}
+
+export function copySelectionToClipboard(text: string): Promise<void> {
+	return writeClipboard(text, "selection");
+}
+
+async function writeClipboard(text: string, source: "copy" | "selection"): Promise<void> {
 	const p = platform();
 	const env = process.env;
 	let copied = false;
@@ -110,11 +118,26 @@ export async function copyToClipboard(text: string): Promise<void> {
 				commands.push(["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]);
 			}
 		}
+		const options = { input: text, timeoutMs: 5000 };
 		for (const [command, args] of commands) {
-			if ((await runClipboardCommand(command, args, { input: text, timeoutMs: 5000 })) !== undefined) {
-				copied = true;
-				break;
+			if ((await runClipboardCommand(command, args, options)) === undefined) continue;
+			// Fullscreen mouse tracking replaces native terminal selection. On X11, middle-click
+			// reads PRIMARY independently of CLIPBOARD. Explicit copy commands leave PRIMARY alone.
+			if (
+				source === "selection" &&
+				p === "linux" &&
+				!env.WAYLAND_DISPLAY &&
+				!env.TERMUX_VERSION &&
+				!isRemoteSession(env) &&
+				(command === "xclip" || command === "xsel")
+			) {
+				const primary = command === "xclip" ? ["-selection", "primary"] : ["--primary", "--input"];
+				if ((await runClipboardCommand(command, primary, options)) === undefined) {
+					throw new Error("Copied to clipboard, but X11 middle-click paste is unavailable");
+				}
 			}
+			copied = true;
+			break;
 		}
 	}
 	let osc52Emitted = false;

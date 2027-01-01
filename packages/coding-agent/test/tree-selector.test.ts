@@ -593,6 +593,33 @@ describe("TreeSelectorComponent", () => {
 			return buildTree(entries);
 		}
 
+		// #491: @zigai/pi-tree reads the upstream row shape in its preview renderer.
+		test("exposes branch gutters, fold markers and the active path to tree previews", () => {
+			const selector = new TreeSelectorComponent(
+				buildBranchingTree(),
+				"asst-4a",
+				24,
+				() => {},
+				() => {},
+			);
+			const list = selector.getTreeList() as unknown as {
+				filteredNodes: { node: SessionTreeNode; gutters: { position: number; show: boolean }[] }[];
+				isFoldable(id: string): boolean;
+				activePathIds: Set<string>;
+			};
+			const row = (id: string) => list.filteredNodes.find((item) => item.node.entry.id === id)!;
+			expect(row("asst-3a").gutters.find((item) => item.position === 0)?.show).toBe(true);
+			expect(row("asst-3b").gutters).toEqual([{ position: 0, show: false }]);
+			expect(list.isFoldable("user-3a")).toBe(true);
+			expect(list.activePathIds.has("user-3a")).toBe(true);
+			expect(list.activePathIds.has("user-3b")).toBe(false);
+
+			selector.handleInput("branch A");
+			expect(row("asst-3a").gutters).toEqual([]);
+			selector.handleInput("\x1b");
+			expect(row("asst-3a").gutters).toEqual([{ position: 0, show: true }]);
+		});
+
 		test("ctrl+right unfolds a folded node, then does segment jump when unfolded", () => {
 			const tree = buildBranchingTree();
 			const selector = new TreeSelectorComponent(
