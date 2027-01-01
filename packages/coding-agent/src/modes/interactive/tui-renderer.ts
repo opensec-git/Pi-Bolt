@@ -1,6 +1,6 @@
 import type { Terminal, WheelScrollLines } from "@earendil-works/pi-tui";
 import { ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
-import { copyToClipboard } from "../../utils/clipboard.ts";
+import { copySelectionToClipboard } from "../../utils/clipboard.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { keyDisplayText } from "./components/keybinding-hints.ts";
 import { theme } from "./theme/theme.ts";
@@ -45,7 +45,7 @@ function createTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen
 			wheelScrollLines: options.fullscreenWheelScrollLines ?? "auto",
 			copySelection: async (text) => {
 				try {
-					await copyToClipboard(text);
+					await copySelectionToClipboard(text);
 					return true;
 				} catch (error) {
 					return error instanceof Error ? error.message : String(error);
