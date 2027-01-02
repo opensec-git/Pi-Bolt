@@ -52,6 +52,7 @@ export class TranscriptContainer extends Container {
 	private sampledRows = 0;
 	private sampledHeight = 0;
 	private expandedSinceLayout = false;
+	private completing = false;
 	/** Lines completeNow() built above the rows of the last layout (the prefix), since that layout. */
 	private builtAboveSinceLayout = 0;
 	/** The height this rendered to last, which mouse events are hit-tested against (Container.handleMouse()). */
@@ -389,21 +390,31 @@ export class TranscriptContainer extends Container {
 	completeNow(): boolean {
 		this.following = false;
 		this.pinned = true;
-		if (this.isHoldingBack) {
-			const rows = this.prefix.map((row) => this.materialize(row));
-			const width = this.width;
-			if (width !== undefined) for (const row of rows) this.builtAboveSinceLayout += renderEntry(row, width);
-			for (const child of this.childView) {
-				if (child instanceof MeasuredRows) {
-					for (const row of child.rows) rows.push(this.materialize(row.create));
-				} else rows.push(child);
+		if (this.isHoldingBack && !this.completing) {
+			this.completing = true;
+			try {
+				const prefixRows = this.prefix.map((row) => this.materialize(row));
+				const rows = [...prefixRows];
+				for (const child of this.childView) {
+					if (child instanceof MeasuredRows) {
+						for (const row of child.rows) rows.push(this.materialize(row.create));
+					} else rows.push(child);
+				}
+				this.prefix = [];
+				this.window = undefined;
+				this.measuredCount = 0;
+				this.measuredRuns = 0;
+				this.expandedSinceLayout = true;
+				// Mount the whole document before rendering its rows: a row's render can read children, which calls
+				// completeNow() again (e.g. an extension alert), and must see the completed document without re-entry.
+				this.adoptChildren(rows);
+				const width = this.width;
+				if (width !== undefined) {
+					for (const row of prefixRows) this.builtAboveSinceLayout += renderEntry(row, width);
+				}
+			} finally {
+				this.completing = false;
 			}
-			this.adoptChildren(rows);
-			this.prefix = [];
-			this.window = undefined;
-			this.measuredCount = 0;
-			this.measuredRuns = 0;
-			this.expandedSinceLayout = true;
 		}
 		return this.expandedSinceLayout;
 	}
