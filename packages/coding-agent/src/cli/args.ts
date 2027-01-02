@@ -210,7 +210,9 @@ export function parseArgs(args: string[]): Args {
 			result.resume = true;
 		} else if (arg === "--provider" || arg === "--model") {
 			const value = args[i + 1];
-			if (!value?.trim() || value.startsWith("-")) {
+			// The package-only selector is a literal value here, as in the startup preflight (#28).
+			const packageSelector = value === "--pi-bolt" || value?.startsWith("--pi-bolt=");
+			if (!value?.trim() || (value.startsWith("-") && !packageSelector)) {
 				result.diagnostics.push({ type: "error", message: `${arg} requires a value` });
 				continue;
 			}
