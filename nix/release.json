@@ -1,39 +1,39 @@
 {
-	"version": "1.7.4",
-	"tag": "pi-bolt-v1.7.4",
+	"version": "1.7.5",
+	"tag": "pi-bolt-v1.7.5",
 	"archives": {
 		"aarch64-darwin": {
 			"default": {
 				"name": "pi-bolt-darwin-arm64.tar.xz",
-				"hash": "sha256-c3Hi0+p0+LoXF9+wWZ2HWzRAfY1VDAVr/Hv4c4Ti8uE="
+				"hash": "sha256-xWtcKLNwt2pcjLfducWTM5VbxLG81xrkc4gdOq8u6Wk="
 			},
 			"jit": {
 				"name": "pi-bolt-darwin-arm64-jit.tar.xz",
-				"hash": "sha256-oF6xGNx9j0dldH6Qc6vc32Y+5aar2AY5Q/WBBOmwYR8="
+				"hash": "sha256-DfCVDMvzy7JY68reesQBQwK8pQme3VKhTIvESySpfr4="
 			}
 		},
 		"aarch64-linux": {
 			"default": {
 				"name": "pi-bolt-linux-arm64.tar.xz",
-				"hash": "sha256-yjJyl4Hdor7etfHeBRwmZG1l00IqxdB4NBshAXPiTWs="
+				"hash": "sha256-DN3oUfxDF1Mcd1Uspei6/YcRj/Ag0tkBzA5HEIR9u3Y="
 			},
 			"jit": {
 				"name": "pi-bolt-linux-arm64-jit.tar.xz",
-				"hash": "sha256-OS4gaOTTU3leNiNYcotHS8mV1X61g1KPb4V4aJA0iac="
+				"hash": "sha256-3giAwilmZJ4pgFC6s4V4UcnkzDlAlUuBecV+yxqoyzE="
 			}
 		},
 		"x86_64-linux": {
 			"default": {
 				"name": "pi-bolt-linux-x64.tar.xz",
-				"hash": "sha256-OYLu5aP43Xz1wPv1hw1Zrbme3uRdICcFp4yDPlIO2qk="
+				"hash": "sha256-mtZjvzPJB3enOaVgZUlzZ5vYKzMXEO6NvmvSTer+r2w="
 			},
 			"baseline": {
 				"name": "pi-bolt-linux-x64-baseline.tar.xz",
-				"hash": "sha256-LIbZbVWjBzZL7+nkSmO1xgNGStoa0YmTjGVs8DTny98="
+				"hash": "sha256-Qr6cqrwsrKcdhMTNxqpxmk/iNJlCPSCZ7QdXsCEbqhE="
 			},
 			"jit": {
 				"name": "pi-bolt-linux-x64-jit.tar.xz",
-				"hash": "sha256-g9SFdVsIjjpxUZQLNWnCbGyAfDS9JtwycbmmZx2D3Is="
+				"hash": "sha256-IMbXog3yWMJ0h14rXqIAl5k2lV5md53u49wMavnVSCQ="
 			}
 		}
 	}
