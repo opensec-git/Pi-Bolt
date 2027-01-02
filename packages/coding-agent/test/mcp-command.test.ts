@@ -136,6 +136,20 @@ describe("pi mcp", () => {
 		});
 	});
 
+	// Upstream #13889
+	it.each(["-h", "--help"])("passes %s to a server after the command or delimiter", async (flag) => {
+		for (const delimiter of [[], ["--"]]) {
+			const result = await run(["add", "files", ...delimiter, "node", flag], undefined);
+			expect(result.exitCode).toBe(0);
+			expect(readConfig(join(result.agentDir, "mcp.json"))).toEqual({
+				mcpServers: { files: { command: "node", args: [flag] } },
+			});
+		}
+		const help = await run(["add", "files", flag], undefined);
+		expect(help.exitCode).toBe(0);
+		expect(existsSync(join(help.agentDir, "mcp.json"))).toBe(false);
+	});
+
 	it("adds stdio servers and passes options after the command through", async () => {
 		const added = await run(
 			["add", "--env", "A=1", "--env", "B=x=y", "files", "--", "npx", "-y", "server", "--root", "."],

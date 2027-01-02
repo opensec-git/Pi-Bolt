@@ -172,6 +172,7 @@ type ResolvedOpenAICompletionsCompat = Omit<
 	supportsMidConvoSystemMessages?: OpenAICompletionsCompat["supportsMidConvoSystemMessages"];
 	supportsMidConvoToolAdditions?: OpenAICompletionsCompat["supportsMidConvoToolAdditions"];
 	vllmPriority?: OpenAICompletionsCompat["vllmPriority"];
+	requiresTypedEnums?: boolean;
 };
 
 type ResolvedChatTemplateKwargValue = string | number | boolean | null;
@@ -1965,10 +1966,59 @@ function resolveReasoningReplay(
 interface CachedConvertedTools {
 	grammar: boolean;
 	strict: boolean;
+	typedEnums?: boolean;
 	snapshot: Tool[];
 	converted: OpenAI.Chat.Completions.ChatCompletionTool[];
 }
 const convertedToolsCache = new WeakMap<Tool[], CachedConvertedTools>();
+
+// Moonshot requires explicit enum types. Visit only subschemas so examples, defaults
+// and property names that look like schema keywords keep their original meaning.
+function typeMoonshotEnums(node: unknown): void {
+	if (!node || typeof node !== "object") return;
+	if (Array.isArray(node)) {
+		for (const item of node) typeMoonshotEnums(item);
+		return;
+	}
+	const schema = node as Record<string, unknown>;
+	const values = schema.enum;
+	if (schema.type === undefined && Array.isArray(values) && values.length) {
+		const type = typeof values[0];
+		if (
+			(type === "string" || type === "number" || type === "boolean") &&
+			values.every((value) => typeof value === type)
+		) {
+			schema.type = type;
+		}
+	}
+	for (const [key, value] of Object.entries(schema)) {
+		switch (key) {
+			case "properties":
+			case "patternProperties":
+			case "definitions":
+			case "$defs":
+			case "dependentSchemas":
+				if (value && typeof value === "object") {
+					for (const child of Object.values(value)) typeMoonshotEnums(child);
+				}
+				break;
+			case "items":
+			case "prefixItems":
+			case "additionalProperties":
+			case "contains":
+			case "propertyNames":
+			case "oneOf":
+			case "anyOf":
+			case "allOf":
+			case "not":
+			case "if":
+			case "then":
+			case "else":
+				typeMoonshotEnums(value);
+				break;
+		}
+	}
+}
 
 /**
  * `allowCache`: the request has a cache run (request-cache.ts), so the messages and the tools they declare never change in
@@ -1986,6 +2036,7 @@ function convertTools(
 		cached !== undefined &&
 		cached.grammar === grammarEnabled &&
 		cached.strict === strictEnabled &&
+		cached.typedEnums === compat.requiresTypedEnums &&
 		cached.snapshot.length === tools.length
 	) {
 		let same = true;
@@ -2017,12 +2068,17 @@ function convertTools(
 		}
 
 		const strict = resolveJsonSchemaStrictSampling(tool, strictEnabled);
+		let parameters = getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>;
+		if (compat.requiresTypedEnums) {
+			parameters = structuredClone(parameters);
+			typeMoonshotEnums(parameters);
+		}
 		return {
 			type: "function",
 			function: {
 				name: tool.name,
 				description: tool.description,
-				parameters: getJsonSchemaToolParameters(tool, strict) as Record<string, unknown>,
+				parameters,
 				// Only include strict if provider supports it. Some reject unknown fields.
 				...(strictEnabled && { strict: strict ?? false }),
 			},
@@ -2032,6 +2088,7 @@ function convertTools(
 	convertedToolsCache.set(tools, {
 		grammar: grammarEnabled,
 		strict: strictEnabled,
+		typedEnums: compat.requiresTypedEnums,
 		snapshot: tools.slice(),
 		converted,
 	});
@@ -2208,6 +2265,7 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 		// OpenAI compatibility alone does not imply strict JSON-schema tool support.
 		supportsStrictMode: false,
 		supportsOpenAIGrammarTools: false,
+		requiresTypedEnums: isMoonshot || provider === "kimi-coding" || hostMatches(host, "api.kimi.com"),
 		supportsMidConvoSystemMessages: false,
 		supportsMidConvoToolAdditions: false,
 		cacheControlFormat,
@@ -2261,6 +2319,7 @@ function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletion
 		thinkingTokenBudgetField: model.compat.thinkingTokenBudgetField ?? detected.thinkingTokenBudgetField,
 		supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
 		supportsOpenAIGrammarTools: model.compat.supportsOpenAIGrammarTools ?? detected.supportsOpenAIGrammarTools,
+		requiresTypedEnums: detected.requiresTypedEnums,
 		supportsMidConvoSystemMessages:
 			model.compat.supportsMidConvoSystemMessages ?? detected.supportsMidConvoSystemMessages,
 		supportsMidConvoToolAdditions:

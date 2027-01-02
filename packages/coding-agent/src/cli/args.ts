@@ -208,10 +208,17 @@ export function parseArgs(args: string[]): Args {
 			result.continue = true;
 		} else if (arg === "--resume" || arg === "-r") {
 			result.resume = true;
-		} else if (arg === "--provider" && i + 1 < args.length) {
-			result.provider = args[++i];
-		} else if (arg === "--model" && i + 1 < args.length) {
-			result.model = args[++i];
+		} else if (arg === "--provider" || arg === "--model") {
+			const value = args[i + 1];
+			// The package-only selector is a literal value here, as in the startup preflight (#28).
+			const packageSelector = value === "--pi-bolt" || value?.startsWith("--pi-bolt=");
+			if (!value?.trim() || (value.startsWith("-") && !packageSelector)) {
+				result.diagnostics.push({ type: "error", message: `${arg} requires a value` });
+				continue;
+			}
+			i++;
+			if (arg === "--model") result.model = value;
+			else result.provider = value;
 		} else if (arg === "--api-key" && i + 1 < args.length) {
 			result.apiKey = args[++i];
 		} else if (arg === "--system-prompt" && i + 1 < args.length) {

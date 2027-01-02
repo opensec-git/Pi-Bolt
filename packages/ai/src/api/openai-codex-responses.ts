@@ -136,7 +136,15 @@ function isRetryableError(status: number, errorText: string): boolean {
 	if (status === 429 && isTerminalRateLimitError(errorText)) {
 		return false;
 	}
-	if (status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+	if (
+		status === 408 ||
+		status === 429 ||
+		status === 500 ||
+		status === 502 ||
+		status === 503 ||
+		status === 504 ||
+		status === 524
+	) {
 		return true;
 	}
 	return /rate.?limit|overloaded|service.?unavailable|upstream.?connect|connection.?refused/i.test(errorText);
@@ -1950,7 +1958,7 @@ function prepareWebSocketFrame(
 		else settings[key] = value;
 	}
 	const start = JSON.stringify(before).slice(0, -1);
-	const head = start + (start === "{" ? "" : ",") + '"input":';
+	const head = `${start}${start === "{" ? "" : ","}"input":`;
 	const prior = entry.continuation;
 	const count = current.length;
 	let matched = prior && prior.head === head && prior.input.length <= count ? prior : undefined;
@@ -1982,7 +1990,7 @@ function prepareWebSocketFrame(
 		}
 	}
 	const end = JSON.stringify(after).slice(1);
-	const tail = end === "}" ? end : "," + end;
+	const tail = end === "}" ? end : `,${end}`;
 	// The output limit is a setting of this response only, and the context clamp changes it from turn to turn once the
 	// input grows past about 125k tokens. Comparing it dropped the continuation on every such turn (#12444).
 	let tailKey = tail;
@@ -2004,7 +2012,7 @@ function prepareWebSocketFrame(
 	const wire =
 		head +
 		encoded +
-		(previousId ? tail.slice(0, -1) + `,"previous_response_id":${JSON.stringify(previousId)}}` : tail);
+		(previousId ? `${tail.slice(0, -1)},"previous_response_id":${JSON.stringify(previousId)}}` : tail);
 	return { wire, inputCount: count - from, previousId, next: { head, tailKey, input: captured } };
 }
 

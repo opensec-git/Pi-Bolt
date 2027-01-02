@@ -58,6 +58,15 @@ describe("git packages on hosts with several ports", () => {
 
 	const nameIn = (checkout: string | undefined) => checkout && readFileSync(join(checkout, "name"), "utf-8");
 
+	// Upstream #13906. Only the enclosing project has a .git directory.
+	it("does not treat a parent repository as an incomplete package checkout", async () => {
+		const { manager } = createManager([]);
+		git(["clone", "-q", DEFAULT_PORT, gitRoot], tempDir);
+		mkdirSync(join(gitRoot, "git.example.org", "team", "tools"), { recursive: true });
+		await expect(manager.install(DEFAULT_PORT)).rejects.toThrow();
+		expect(nameIn(gitRoot)).toBe("default");
+	});
+
 	it("keeps the checkouts and settings entries of two ports apart", async () => {
 		const { settings, manager } = createManager([]);
 		await manager.installAndPersist(PORT_8443);

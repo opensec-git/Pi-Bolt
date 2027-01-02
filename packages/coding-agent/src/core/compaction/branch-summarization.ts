@@ -243,6 +243,7 @@ export function prepareBranchEntries(entries: SessionEntry[], tokenBudget: numbe
 		const entry = entries[i];
 		const message = getMessageFromEntry(entry, edits.get(entry.id));
 		if (!message) continue;
+		if (message.role === "system" || (message.role === "bashExecution" && message.excludeFromContext)) continue;
 
 		visited.push(message);
 		// Skip tool results - context is in assistant's tool call

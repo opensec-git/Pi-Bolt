@@ -20,6 +20,28 @@ const codexConnectionLimitError =
 	"Codex error: Responses websocket connection limit reached (60 minutes). Create a new websocket connection to continue.";
 
 describe("provider retry classification", () => {
+	// Upstream #13918, #13672 and #13745
+	it.each([
+		"408 status code (no body)",
+		"stream_disconnected: stream closed before response.completed",
+		"EPROTO: The TLS handshake failed. Does the server speak TLS on this port?",
+	])("recognizes transient failures: %s", (errorMessage) => {
+		expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(true);
+	});
+
+	// Upstream #13962
+	it.each([1113, 1308, 1309, 1310, 1311, 1314, 1315, 1316, 1317, 1318, 1319, 1320, 1321, 1302, 1305, 1313])(
+		"classifies Zhipu 429 code %i",
+		(code) => {
+			for (const value of [code, String(code)]) {
+				const errorMessage = `429 ${JSON.stringify({ error: { code: value } })}`;
+				expect(isRetryableAssistantError(fauxAssistantMessage("", { stopReason: "error", errorMessage }))).toBe(
+					[1302, 1305, 1313].includes(code),
+				);
+			}
+		},
+	);
+
 	// Regression for #12124: the Codex WebSocket lifetime limit is recoverable on a fresh connection.
 	it.each([codexConnectionLimitError, "Codex error: websocket_connection_limit_reached"])(
 		"matches the Codex websocket connection lifetime limit: %s",

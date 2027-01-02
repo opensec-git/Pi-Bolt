@@ -44,6 +44,46 @@ function response(content: AssistantMessage["content"]): AssistantMessage {
 }
 
 describe("branch summarization", () => {
+	// Upstream #13811
+	it("skips system messages and excluded shell output without asking for an empty summary", async () => {
+		const hidden: SessionEntry[] = [
+			{
+				type: "message",
+				id: "s",
+				parentId: null,
+				timestamp: new Date(1).toISOString(),
+				message: { role: "system", content: "instructions", timestamp: 1 },
+			},
+			{
+				type: "message",
+				id: "b",
+				parentId: "s",
+				timestamp: new Date(2).toISOString(),
+				message: {
+					role: "bashExecution",
+					command: "pwd",
+					output: "/tmp",
+					exitCode: 0,
+					cancelled: false,
+					truncated: false,
+					excludeFromContext: true,
+					timestamp: 2,
+				},
+			},
+		];
+		expect(prepareBranchEntries(hidden).messages).toEqual([]);
+		expect(prepareBranchEntries([...entries, ...hidden]).messages).toHaveLength(1);
+		expect(
+			await generateBranchSummary(hidden, {
+				model,
+				signal: new AbortController().signal,
+				streamFn: () => {
+					throw new Error("unexpected request");
+				},
+			}),
+		).toEqual({ summary: "No content to summarize" });
+	});
+
 	it("passes the thinking level only for reasoning-capable models", async () => {
 		const seen: Array<SimpleStreamOptions["reasoning"]> = [];
 		const streamFn: StreamFn = (_model, _context, options) => {

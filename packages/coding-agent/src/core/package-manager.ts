@@ -15,6 +15,16 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 
+// Pin Git to the package so a missing .git cannot redirect an update to the enclosing project.
+function packageCommandEnv(
+	command: string,
+	options?: { cwd?: string; env?: Record<string, string> },
+): NodeJS.ProcessEnv {
+	const base = getEnv();
+	const env = options?.env ? { ...base, ...options.env } : base;
+	return command === "git" && options?.cwd ? { ...env, GIT_DIR: ".git", GIT_WORK_TREE: "." } : env;
+}
+
 function getEnv(): NodeJS.ProcessEnv {
 	if (
 		process.platform !== "linux" ||
@@ -3382,12 +3392,10 @@ export class DefaultPackageManager implements PackageManager {
 		args: string[],
 		options?: { cwd?: string; env?: Record<string, string> },
 	): ChildProcess {
-		const baseEnv = getEnv();
-		const env = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: isStdoutTakenOver() ? ["ignore", 2, 2] : "inherit",
-			env,
+			env: packageCommandEnv(command, options),
 		});
 	}
 
@@ -3403,7 +3411,7 @@ export class DefaultPackageManager implements PackageManager {
 		return spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env: getNonInteractiveGitEnv(options?.env ? { ...getEnv(), ...options.env } : getEnv()),
+			env: getNonInteractiveGitEnv(packageCommandEnv(command, options)),
 		});
 	}
 
@@ -3481,11 +3489,10 @@ export class DefaultPackageManager implements PackageManager {
 		args: string[],
 		options?: { cwd?: string; env?: Record<string, string> },
 	): Promise<void> {
-		const baseEnv = getEnv();
 		const child = spawnProcess(command, args, {
 			cwd: options?.cwd,
 			stdio: ["ignore", "pipe", "pipe"],
-			env: getNonInteractiveGitEnv(options?.env ? { ...baseEnv, ...options.env } : baseEnv),
+			env: getNonInteractiveGitEnv(packageCommandEnv(command, options)),
 		});
 		let output = "";
 		const append = (chunk: Buffer) => {

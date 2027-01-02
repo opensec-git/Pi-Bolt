@@ -258,28 +258,29 @@ function convertMessages(model: Model<"google-interactions">, context: Transcrip
 
 	for (const message of messages) {
 		if (message.role === "user") {
-			const content =
-				typeof message.content === "string"
-					? [{ type: "text" as const, text: sanitizeSurrogates(message.content) }]
-					: message.content.map(convertContent);
+			const blocks =
+				typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content;
+			const content = blocks.map(convertContent).filter((block) => block.type !== "text" || block.text);
 			if (content.length > 0) steps.push({ type: "user_input", content });
 		} else if (message.role === "assistant") {
 			// transformMessages already dropped thinking and tool-call signatures from other models.
 			let signed = false;
 			for (const block of message.content) {
 				if (block.type === "thinking") {
+					const summary = sanitizeSurrogates(block.thinking);
+					if (!block.thinkingSignature && !summary.trim()) continue;
 					signed ||= Boolean(block.thinkingSignature);
 					steps.push({
 						type: "thought",
 						...(block.thinkingSignature && { signature: block.thinkingSignature }),
-						...(block.thinking.trim() && {
-							summary: [{ type: "text", text: sanitizeSurrogates(block.thinking) }],
+						...(summary.trim() && {
+							summary: [{ type: "text", text: summary }],
 						}),
 					});
 				} else if (block.type === "text") {
-					if (!block.text) continue;
 					const previous = steps.at(-1);
 					const text = { type: "text" as const, text: sanitizeSurrogates(block.text) };
+					if (!text.text) continue;
 					if (previous?.type === "model_output") previous.content = [...(previous.content ?? []), text];
 					else steps.push({ type: "model_output", content: [text] });
 				} else if (block.type === "toolCall") {
@@ -295,21 +296,20 @@ function convertMessages(model: Model<"google-interactions">, context: Transcrip
 		} else if (message.role === "toolResult") {
 			// transformMessages already replaced images when the model does not support them.
 			const images = message.content.filter((c): c is ImageContent => c.type === "image");
-			const text = message.content
-				.filter((c): c is TextContent => c.type === "text")
-				.map((c) => c.text)
-				.join("\n");
+			const text = sanitizeSurrogates(
+				message.content
+					.filter((c): c is TextContent => c.type === "text")
+					.map((c) => c.text)
+					.join("\n"),
+			);
 			steps.push({
 				type: "function_result",
 				call_id: message.toolCallId,
 				name: message.toolName,
 				result:
 					images.length > 0
-						? [
-								...(text ? [{ type: "text" as const, text: sanitizeSurrogates(text) }] : []),
-								...images.map(convertContent),
-							]
-						: sanitizeSurrogates(text),
+						? [...(text ? [{ type: "text" as const, text }] : []), ...images.map(convertContent)]
+						: text,
 				...(message.isError && { is_error: true }),
 			});
 		}
