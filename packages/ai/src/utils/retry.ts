@@ -29,9 +29,9 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// workspace admin. Only the admin can raise it.
 	"subscription_sharing_workplace_individual_usage_limit_exceeded",
 
-	// Zhipu/Z.ai (open.bigmodel.cn) error code 1308: the plan's usage limit is
-	// reached, sent as HTTP 429. It resets after hours, not seconds (#11537).
-	'"code"\\s*:\\s*"?1308(?![0-9])',
+	// Zhipu/Z.ai returns 429 for exhausted balances, plan limits and ineligible plans.
+	// Short backoff cannot resolve these. Keep transient throttles (1302, 1305) retryable.
+	'"code"\\s*:\\s*"?(?:1113|130[89]|131[014-9]|132[01])(?![0-9])',
 
 	// Google AI Ultra plan: the monthly allowance shared by all plan models, and a model the plan does not
 	// include (a 429 with a limit of zero). The first is Google's own allowance text; the others are hints
@@ -60,7 +60,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Status codes must not be part of a longer word or number, e.g. a request id or byte count (#11057).
 	// 520, 524 and 525 are Cloudflare's: an unknown error, a timeout, and a failed TLS
 	// handshake between Cloudflare and the provider's origin, usually while it restarts.
-	"(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])",
+	"(?<![a-z0-9])(?:408|429|500|502|503|504|520|524|525)(?![a-z0-9])",
 	// Also matches "The service is temporarily unavailable" (#10965).
 	"service.?(?:is.?)?(?:temporarily.?)?unavailable",
 	// Gateway wording such as "The provider is temporarily unavailable. Retry shortly." (#12227).
@@ -110,6 +110,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// The codes must not be part of a longer identifier.
 	"(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])",
 	"connection reset by peer",
+	"EPROTO: The TLS handshake failed",
 	"ENOTFOUND",
 	"EAI_AGAIN",
 	"upstream.?connect",
@@ -158,6 +159,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// Codex CLI mid-stream disconnect, relayed by proxies that wrap the Codex CLI,
 	// e.g. "stream disconnected before completion: stream closed before response.completed" (#11057).
 	"stream disconnected before completion",
+	"stream_disconnected: stream closed before response\\.completed",
 	// Magpie gateway relaying a dropped upstream Anthropic stream, e.g.
 	// "Claude Code's stream from Anthropic was cut short after the reply had begun" (#11879).
 	"cut short after the reply had begun",

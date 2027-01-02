@@ -74,3 +74,24 @@ describe("JsonRpcLineReader", () => {
 		expect(errors).toEqual(["MCP stdio server closed with an incomplete JSON-RPC message"]);
 	});
 });
+
+describe("MCP stderr", () => {
+	// Upstream #13816
+	it("decodes split characters once and flushes an incomplete final character", () => {
+		const output: string[] = [];
+		const reader = new JsonRpcLineReader({
+			onMessage: () => {},
+			onError: (error) => {
+				throw error;
+			},
+			onStderr: (chunk) => output.push(chunk),
+		});
+		for (const byte of Buffer.from("你好 café")) reader.readStderr(Uint8Array.of(byte));
+		expect(output.join("")).toBe("你好 café");
+		expect(reader.stderr).toBe("你好 café");
+		reader.readStderr(Uint8Array.of(0xe4));
+		reader.end();
+		reader.end();
+		expect(output.join("")).toBe("你好 café\uFFFD");
+	});
+});

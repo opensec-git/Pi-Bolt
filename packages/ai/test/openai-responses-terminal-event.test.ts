@@ -241,6 +241,40 @@ async function* createToolCallsWithoutOutputIndexEvents(): AsyncIterable<Respons
 }
 
 describe("OpenAI Responses terminal event handling", () => {
+	// Upstream #13705. A proxy can send an empty item even when the terminal message is complete.
+	it.each(["msg", "unrelated"])("only recovers text for the same completed message (%s)", async (id) => {
+		const model = createModel();
+		const output = createOutput(model);
+		const stream = new AssistantMessageEventStream();
+		const message = (id: string, text: string) => ({
+			type: "message",
+			id,
+			role: "assistant",
+			content: [{ type: "output_text", text }],
+		});
+		async function* events(): AsyncIterable<ResponseStreamEvent> {
+			yield { type: "response.output_item.added", output_index: 0, item: message("msg", "") } as ResponseStreamEvent;
+			yield {
+				type: "response.output_text.delta",
+				output_index: 0,
+				item_id: "msg",
+				delta: "partial",
+			} as ResponseStreamEvent;
+			yield { type: "response.output_item.done", output_index: 0, item: message("msg", "") } as ResponseStreamEvent;
+			yield {
+				type: "response.completed",
+				response: { status: "completed", output: [message(id, "final")] },
+			} as ResponseStreamEvent;
+		}
+		await processResponsesStream(events(), output, stream, model);
+		const text = id === "msg" ? "final" : "";
+		expect(output.content[0]).toMatchObject({ type: "text", text });
+		stream.end();
+		const ends = [];
+		for await (const event of stream) if (event.type === "text_end") ends.push(event.content);
+		expect(ends).toEqual([text]);
+	});
+
 	it("rejects streams that end before a terminal response event", async () => {
 		const model = createModel();
 		const output = createOutput(model);

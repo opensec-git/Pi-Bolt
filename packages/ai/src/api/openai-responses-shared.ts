@@ -716,6 +716,11 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
 	const reasoningBlocksById = new Map<string, ThinkingContent>();
+	type TextSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
+	let emptyMessages: Map<number, { id: string; slot: TextSlot }> | undefined;
+	const endText = (slot: TextSlot): void => {
+		stream.push({ type: "text_end", contentIndex: slot.contentIndex, content: slot.block.text, partial: output });
+	};
 	const applyMessagePhaseStopReason = (item: ResponseOutputItem): void => {
 		// The terminal event's status stands, whatever comes after it.
 		if (sawTerminalResponseEvent) return;
@@ -848,6 +853,17 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 		sawTerminalResponseEvent = true;
 		if (options?.close) endTimer ??= setTimeout(options.close, RESPONSES_END_TIMEOUT_MS);
 		backfillReasoningSignatures(response.output ?? []);
+		if (emptyMessages) {
+			for (const [index, { id, slot }] of emptyMessages) {
+				const item = response.output?.[index];
+				if (item?.type === "message" && item.id === id) {
+					slot.block.text =
+						item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") ?? "";
+				}
+				endText(slot);
+			}
+			emptyMessages = undefined;
+		}
 		appendReasoningRemovals(output, response.input_transformations);
 		if (response?.id) {
 			output.responseId = response.id;
@@ -985,14 +1001,17 @@ export function createResponsesStreamProcessor<TApi extends Api>(
 				});
 				outputSlots.delete(event.output_index);
 			} else if (item.type === "message" && slot?.type === "text") {
+				const hadText = slot.block.text.length > 0;
 				slot.block.text = item.content?.map((c) => (c.type === "output_text" ? c.text : c.refusal)).join("") || "";
 				slot.block.textSignature = encodeTextSignatureV1(item.id, item.phase ?? undefined);
-				stream.push({
-					type: "text_end",
-					contentIndex: slot.contentIndex,
-					content: slot.block.text,
-					partial: output,
-				});
+				// Some proxies close streamed text with a blank item. Wait for the matching
+				// terminal message instead of persisting potentially redacted deltas.
+				if (hadText && !slot.block.text && item.id && !sawTerminalResponseEvent) {
+					emptyMessages ??= new Map();
+					emptyMessages.set(event.output_index, { id: item.id, slot });
+				} else {
+					endText(slot);
+				}
 				outputSlots.delete(event.output_index);
 			} else if (item.type === "function_call" && slot?.type === "toolCall" && slot.input.kind === "json") {
 				if (item.arguments) slot.input.arguments.replaceFor(slot.block, item.arguments);

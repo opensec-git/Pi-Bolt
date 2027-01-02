@@ -131,6 +131,39 @@ describe("openai-completions tool_choice", () => {
 		mockState.chunks = undefined;
 	});
 
+	// Upstream #13791 and #13789. Only the schema sent to Moonshot needs explicit enum types.
+	it("types bare Kimi enums without rewriting annotations, mixed enums or other providers", async () => {
+		const kind = { enum: ["chat", "tool"], default: { enum: ["literal"] } };
+		const parameters = {
+			type: "object",
+			properties: {
+				kind,
+				ids: { type: "array", items: { enum: [1, 2] } },
+				mixed: { enum: [false, "no"] },
+			},
+		};
+		const tools = [{ name: "search", description: "Search", parameters }];
+		const capture = async (model: Model<"openai-completions">) => {
+			await streamSimple(
+				model,
+				{ messages: [{ role: "user", content: "Search", timestamp: 1 }], tools },
+				{ apiKey: "test" },
+			).result();
+			return (mockState.lastParams as { tools: { function: { parameters: object } }[] }).tools[0].function
+				.parameters;
+		};
+		expect(await capture(getModel("kimi-coding", "k3"))).toEqual({
+			type: "object",
+			properties: {
+				kind: { type: "string", enum: ["chat", "tool"], default: { enum: ["literal"] } },
+				ids: { type: "array", items: { enum: [1, 2], type: "number" } },
+				mixed: { enum: [false, "no"] },
+			},
+		});
+		expect(kind).not.toHaveProperty("type");
+		expect(await capture({ ...localOpenAICompletionsModel, id: "local", name: "Local" })).toEqual(parameters);
+	});
+
 	it("forwards toolChoice from simple options to payload", async () => {
 		const { compat: _compat, ...baseModel } = getModel("openai", "gpt-4o-mini")!;
 		const model = { ...baseModel, api: "openai-completions" } as const;

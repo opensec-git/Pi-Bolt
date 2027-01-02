@@ -166,7 +166,10 @@ function createProviderTokenReader(agentDir: string): (provider: string) => Prom
 }
 
 /** Short spellings of options. `-l`/`--local` match `pi install`. */
-const OPTION_ALIASES = new Map([["-l", "--local"]]);
+const OPTION_ALIASES = new Map([
+	["-l", "--local"],
+	["-h", "--help"],
+]);
 
 interface ParsedOptions {
 	positional: string[];
@@ -226,7 +229,11 @@ export async function runMcpCommand(args: string[], options: McpCommandOptions):
 	const log = options.log ?? ((line: string) => console.log(line));
 	const error = options.error ?? ((line: string) => console.error(line));
 	const [command, ...rest] = args;
-	if (command === undefined || command === "help" || args.includes("--help") || args.includes("-h")) {
+	if (
+		command === undefined ||
+		command === "help" ||
+		(command !== "add" && (args.includes("--help") || args.includes("-h")))
+	) {
 		log(HELP);
 		return 0;
 	}
@@ -356,6 +363,7 @@ function add(
 	const parsed = parseOptions(
 		args,
 		{
+			help: "flag",
 			local: "flag",
 			url: "value",
 			env: "list",
@@ -375,6 +383,10 @@ function add(
 	);
 	if (!parsed) return 1;
 	const { positional, values, lists } = parsed;
+	if (values.has("help")) {
+		log(HELP);
+		return 0;
+	}
 	const [name, ...command] = positional;
 	const url = values.get("url");
 	if (!name || (url === undefined) === (command.length === 0)) {

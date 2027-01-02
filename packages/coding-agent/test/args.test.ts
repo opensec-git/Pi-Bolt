@@ -5,6 +5,17 @@ import { describe, expect, test } from "vitest";
 import { missingExtensionPaths, normalizeSessionName, parseArgs, returnFlagWords } from "../src/cli/args.ts";
 
 describe("parseArgs", () => {
+	// Upstream #13870
+	test.each(["--model", "--provider"])("%s needs a value and leaves the next option intact", (flag) => {
+		for (const args of [[flag], [flag, ""], [flag, "-p", "hello"]]) {
+			const parsed = parseArgs(args);
+			expect(parsed.diagnostics).toEqual([{ type: "error", message: `${flag} requires a value` }]);
+			expect(parsed.provider).toBeUndefined();
+			expect(parsed.model).toBeUndefined();
+			if (args.includes("-p")) expect(parsed.print).toBe(true);
+		}
+	});
+
 	describe("--version flag", () => {
 		test("parses --version flag", () => {
 			const result = parseArgs(["--version"]);

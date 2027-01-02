@@ -55,6 +55,38 @@ async function sentSteps(history: Message[]): Promise<unknown[]> {
 }
 
 describe("google-interactions history replay", () => {
+	// Upstream #13861
+	it("omits text that is empty after sanitizing without losing images or signed thoughts", async () => {
+		const image = { type: "image", mimeType: "image/png", data: "AAAA" } as const;
+		const empty = { type: "text", text: "\uD83D" } as const;
+		const previous = assistant({ api: model.api, provider: model.provider, model: model.id });
+		previous.content = [
+			{ type: "thinking", thinking: empty.text, thinkingSignature: "c2lnbmF0dXJl" },
+			empty,
+			previous.content[1]!,
+		];
+		const steps = await sentSteps([
+			{ role: "user", content: "", timestamp: 0 },
+			{ role: "user", content: [{ type: "text", text: "" }, empty, image], timestamp: 0 },
+			previous,
+			{
+				role: "toolResult",
+				toolCallId: "call_1",
+				toolName: "read_file",
+				content: [empty, image],
+				isError: false,
+				timestamp: 0,
+			},
+		]);
+		const sentImage = { type: "image", mime_type: "image/png", data: "AAAA" };
+		expect(steps).toEqual([
+			{ type: "user_input", content: [sentImage] },
+			{ type: "thought", signature: "c2lnbmF0dXJl" },
+			expect.objectContaining({ type: "function_call" }),
+			expect.objectContaining({ type: "function_result", result: [sentImage] }),
+		]);
+	});
+
 	it("replays the model's own signed thought before its function call", async () => {
 		const steps = await sentSteps(
 			messages(assistant({ api: "google-interactions", provider: model.provider, model: model.id })),
